@@ -1,0 +1,75 @@
+#ifndef _WASM_THREAD_INFO_H
+#define _WASM_THREAD_INFO_H
+
+#include <asm/page.h>
+#include <linux/types.h>
+
+struct kernel_siginfo;
+struct mm_struct;
+struct task_bootstrap_args;
+
+/*
+ * A remote wake changes the value parked workers wait on, so publishing a
+ * request cannot race between their mailbox check and atomic.wait().
+ */
+#define WASM_CPU_PARKED		(-1)
+#define WASM_CPU_REMOTE_WAKE	(-2)
+/* The task's fork failed before it ever ran; its worker must leave. */
+#define WASM_CPU_CANCELLED	(-3)
+
+/* THREAD_SIZE is the size of the task_struct + kernel stack
+ * This is asserted in setup, but the stack should be 1 page,
+ * and a task_struct should be *way* less than a page big. */
+#define THREAD_SIZE_ORDER 1
+#define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
+
+struct thread_info {
+	unsigned long flags;
+	unsigned long syscall_work; /* SYSCALL_WORK_ flags */
+	int preempt_count;
+	int cpu; // this is for the kernel
+	atomic_t running_cpu; // negative means unscheduled
+	/* The mm represented by this worker's local JS user context. */
+	struct mm_struct *context_mm;
+	unsigned long tp_value;
+	const struct kernel_siginfo *active_siginfo;
+	/* A signal handler escaped; rethrow on the way out of the syscall. */
+	unsigned int handler_escaped;
+	/* A successful exec has to move the task to its successor worker. */
+	bool exec_handoff;
+	/* Set from copy_thread() until the task's worker first runs it. */
+	struct task_bootstrap_args *bootstrap;
+	/* An exec replaced the user image in place; restart it on the way out. */
+	bool exec_restart;
+	/*
+	 * This worker hosts another process's user memory: the task is a
+	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
+	 */
+	bool borrowed_user_memory;
+	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
+	bool exec_preparing;
+};
+
+#ifndef current_thread_info
+#include <asm/current.h>
+#define current_thread_info() ((struct thread_info *)current)
+#endif
+
+#define INIT_THREAD_INFO(tsk)                        \
+	{                                            \
+		.flags = 0,                          \
+		.preempt_count = INIT_PREEMPT_COUNT, \
+		.cpu = 0,                            \
+		.running_cpu = ATOMIC_INIT(0),       \
+		.context_mm = NULL,                  \
+		.tp_value = U32_MAX,                 \
+		.active_siginfo = NULL,              \
+		.exec_handoff = false,               \
+		.exec_restart = false,               \
+		.borrowed_user_memory = false,       \
+		.exec_preparing = false,             \
+	}
+
+#include <asm-generic/thread_info_tif.h>
+
+#endif
