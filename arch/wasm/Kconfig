@@ -6,6 +6,7 @@ config WASM
 	select ARCH_NO_PREEMPT
 	select ARCH_NOMMU_PER_MM_ADDRESS_SPACE
 	select ARCH_NO_SWAP
+	select ARCH_SUPPORTS_SCHED_MC if SMP
 	select BUG
 	select HAVE_EXIT_THREAD
 	select FLATMEM
