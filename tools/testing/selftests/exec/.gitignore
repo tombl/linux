@@ -15,6 +15,7 @@ null-argv
 /load_address.*
 !load_address.c
 /recursion-depth
+/secureexec
 /set-exec
 xxxxxxxx*
 pipe

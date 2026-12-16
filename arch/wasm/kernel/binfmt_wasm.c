@@ -144,7 +144,6 @@ static int copy_args(struct linux_binprm *bprm)
 	exec->random = exec->auxv + auxv_size;
 	exec->execfn = exec->random + WASM_AT_RANDOM_SIZE +
 		       bprm->exec - bprm->p;
-	exec->secureexec = bprm->secureexec;
 	exec->preserve_argv0 =
 		bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0;
 	exec->have_execfd = bprm->have_execfd;
@@ -438,6 +437,12 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
+
+	/*
+	 * begin_new_exec() settled the new credentials, and with them whether
+	 * this exec is secure: copy_args() ran too early to know.
+	 */
+	current->mm->context.exec_args->secureexec = bprm->secureexec;
 
 	set_binfmt(&wasm_format);
 
