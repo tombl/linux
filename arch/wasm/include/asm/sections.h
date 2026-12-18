@@ -10,6 +10,8 @@ extern void __heap_base, __heap_end;
 
 extern void *__per_cpu_load, *__per_cpu_start, *__per_cpu_end;
 extern void *__start_once, *__end_once;
+/* All the .rodata.* segments, which the linker places together. */
+extern void *__wasm_rodata_start, *__wasm_rodata_end;
 extern char _etext[], _einittext[], _end[];
 
 static inline bool init_section_contains(void *virt, size_t size)
@@ -25,9 +27,14 @@ static inline bool is_kernel_core_data(unsigned long addr)
 	return addr >= (unsigned long)&__global_base &&
 		addr < (unsigned long)&__data_end;
 }
+/*
+ * kstrdup_const() and kfree_const() rely on this to tell a string literal
+ * from a heap copy, which only the copy may be passed to kfree().
+ */
 static inline bool is_kernel_rodata(unsigned long addr)
 {
-	return false;
+	return addr >= (unsigned long)__wasm_rodata_start &&
+	       addr < (unsigned long)__wasm_rodata_end;
 }
 static inline bool is_kernel_inittext(unsigned long addr)
 {
