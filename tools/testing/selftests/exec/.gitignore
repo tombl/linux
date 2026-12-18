@@ -10,6 +10,7 @@ execveat.denatured
 non-regular
 null-argv
 /check-exec
+/exec_creds
 /false
 /inc
 /load_address.*
