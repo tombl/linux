@@ -46,6 +46,12 @@ struct thread_info {
 	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
 	 */
 	bool borrowed_user_memory;
+	/*
+	 * The credentials the task had when this worker took on its user
+	 * memory, held while an exec may still run in place in this worker.
+	 * See exec_in_place().
+	 */
+	const struct cred *image_cred;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
 };
@@ -67,6 +73,7 @@ struct thread_info {
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
+		.image_cred = NULL,                  \
 		.exec_preparing = false,             \
 	}
 

@@ -5,6 +5,7 @@
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
 #include <asm/wasm_imports.h>
+#include <linux/cred.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
 #include <linux/sched.h>
@@ -80,6 +81,10 @@ void exit_thread(struct task_struct *tsk)
 	struct thread_info *info = task_thread_info(tsk);
 	struct task_bootstrap_args *args = info->bootstrap;
 
+	if (info->image_cred) {
+		put_cred(info->image_cred);
+		info->image_cred = NULL;
+	}
 	if (!args)
 		return;
 	info->bootstrap = NULL;
@@ -115,6 +120,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
+	task_thread_info(dst)->image_cred = NULL;
 	task_thread_info(dst)->exec_preparing = false;
 	return 0;
 }
@@ -505,5 +511,8 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	}
 
 	task_thread_info(p)->bootstrap = bootstrap_args;
+	/* exit_thread() puts it, even if the fork fails after this. */
+	if (task_thread_info(p)->borrowed_user_memory)
+		task_thread_info(p)->image_cred = get_cred(p->cred);
 	return 0;
 }
