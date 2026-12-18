@@ -116,9 +116,17 @@ void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
  * and instantiate it, while exec can still fail (-ENOMEM, or -ENOEXEC if
  * instantiation fails; compile_abort() drops it). Past the point of no
  * return, exec_instantiate() installs it, which cannot fail.
+ *
+ * For a worker that hosts a COPY clone's own snapshot, exec_prepare() only
+ * checks that the image can reuse the snapshot's memory, or returns
+ * WASM_EXEC_PREPARE_SUCCESSOR, keeping the image for a successor. Past the
+ * point of no return, exec_instantiate() zeroes that memory and instantiates
+ * the image in it, which can fail (a negative errno), as when the image's
+ * start function traps.
  */
+#define WASM_EXEC_PREPARE_SUCCESSOR 1
 int wasm_import(user, exec_prepare)(void);
-void wasm_import(user, exec_instantiate)(void);
+int wasm_import(user, exec_instantiate)(void);
 /*
  * Abandons the user stack and returns from call() with true, so the kernel
  * can enter the image that exec_instantiate() installed.
