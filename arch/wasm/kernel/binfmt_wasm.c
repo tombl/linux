@@ -4,6 +4,7 @@
 #include <asm/spawn.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
+#include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/fs.h>
 #include <linux/highmem.h>
@@ -340,17 +341,100 @@ static int spawn_exec_successor(struct linux_binprm *bprm)
 }
 
 /*
+ * Whether begin_new_exec() could give the task other credentials than it
+ * has: set-id and file-capability executables, and the transitions
+ * cap_bprm_creds_from_file() makes for set-id callers, for root, and for
+ * other holders of permitted capabilities. It runs only later, inside
+ * begin_new_exec(), after the choice of worker, so this predicts it, erring
+ * towards a change. load_wasm_binary() kills a task whose exec in place
+ * changed credentials anyway, as an LSM transition could.
+ */
+static bool exec_may_change_creds(struct linux_binprm *bprm)
+{
+	const struct cred *cred = current_cred();
+	struct file *file = bprm->file;
+	umode_t mode = READ_ONCE(file_inode(file)->i_mode);
+	struct cpu_vfs_cap_data caps;
+
+	if ((mode & S_ISUID) ||
+	    (mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP))
+		return true;
+	if (!uid_eq(cred->uid, cred->euid) || !uid_eq(cred->uid, cred->suid) ||
+	    !uid_eq(cred->uid, cred->fsuid) || !gid_eq(cred->gid, cred->egid) ||
+	    !gid_eq(cred->gid, cred->sgid) || !gid_eq(cred->gid, cred->fsgid))
+		return true;
+	if (uid_eq(cred->uid, GLOBAL_ROOT_UID)) {
+		if (!cap_isidentical(cred->cap_permitted, cred->cap_bset) ||
+		    !cap_isidentical(cred->cap_effective, cred->cap_bset))
+			return true;
+	} else if (!cap_isclear(cred->cap_permitted)) {
+		return true;
+	}
+	/* Last, as it may read an xattr. */
+	return !get_vfs_caps_from_disk(file_mnt_idmap(file),
+				       file->f_path.dentry, &caps);
+}
+
+/* Whether two credentials grant the same identities and capabilities. */
+static bool exec_creds_equal(const struct cred *a, const struct cred *b)
+{
+	return uid_eq(a->uid, b->uid) && uid_eq(a->euid, b->euid) &&
+	       uid_eq(a->suid, b->suid) && uid_eq(a->fsuid, b->fsuid) &&
+	       gid_eq(a->gid, b->gid) && gid_eq(a->egid, b->egid) &&
+	       gid_eq(a->sgid, b->sgid) && gid_eq(a->fsgid, b->fsgid) &&
+	       a->securebits == b->securebits &&
+	       cap_isidentical(a->cap_permitted, b->cap_permitted) &&
+	       cap_isidentical(a->cap_effective, b->cap_effective) &&
+	       cap_isidentical(a->cap_inheritable, b->cap_inheritable) &&
+	       cap_isidentical(a->cap_ambient, b->cap_ambient) &&
+	       cap_isidentical(a->cap_bset, b->cap_bset) &&
+	       a->group_info == b->group_info && a->user_ns == b->user_ns;
+}
+
+/*
+ * An exec whose credentials differ, either way, from those under which this
+ * worker took on its memory gets a fresh worker. That covers set-id and
+ * file-capability executables, and a task that changed its credentials
+ * since, as login and sudo's child do with setuid() before they exec. The
+ * worker's heap keeps referencing the memory that ran under the old
+ * credentials until it collects garbage, so only a successor keeps that
+ * memory out of the realm that runs the new image. Any commit_creds() since,
+ * even one that changed nothing, fails the pointer comparison: that is
+ * deliberately conservative.
+ */
+static bool exec_keeps_creds(struct linux_binprm *bprm)
+{
+	const struct cred *image_cred = current_thread_info()->image_cred;
+
+	return image_cred && current_cred() == image_cred &&
+	       !exec_may_change_creds(bprm);
+}
+
+/*
  * A CLONE_VM child, such as a vfork, runs on its parent's user memory, so its
  * worker has no memory of its own to release by ending. Run the new image in
- * the same worker instead of paying for a successor. Once the child has
- * exec'd, the worker owns its memory and later execs hand off as usual. If
- * the parent has already gone, the child is the last user, and handing off
- * releases the memory.
+ * the same worker instead of paying for a successor, unless the exec changes
+ * credentials (see exec_keeps_creds()). Once the child has exec'd, the
+ * worker owns its memory and later execs hand off as usual. If the parent
+ * has already gone, the child is the last user, and handing off releases
+ * the memory.
  */
-static bool exec_in_place(void)
+static bool exec_in_place(bool keeps_creds)
 {
-	return current_thread_info()->borrowed_user_memory &&
+	return keeps_creds && current_thread_info()->borrowed_user_memory &&
 	       atomic_read(&current->mm->mm_users) > 1;
+}
+
+/* Past exec's last use of the memory and credentials this worker took on. */
+static void exec_drop_image_cred(void)
+{
+	struct thread_info *ti = current_thread_info();
+
+	ti->borrowed_user_memory = false;
+	if (ti->image_cred) {
+		put_cred(ti->image_cred);
+		ti->image_cred = NULL;
+	}
 }
 
 /*
@@ -494,6 +578,8 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	bool compiling = false;
 	bool cached = false;
 	bool in_place = false;
+	bool keeps_creds;
+	const struct cred *old_cred = NULL;
 	u32 chunk_size;
 
 	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
@@ -507,7 +593,8 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	 * Exec denies writes to the file until it is done, so the bytes read
 	 * below are the ones the key describes.
 	 */
-	ret = wasm_exec_cache_lookup(bprm, &filesize, exec_in_place());
+	keeps_creds = exec_keeps_creds(bprm);
+	ret = wasm_exec_cache_lookup(bprm, &filesize, exec_in_place(keeps_creds));
 	if (ret < 0)
 		return ret;
 	/* From here on, the host holds an image or a reservation to release. */
@@ -561,7 +648,7 @@ compiled:
 		goto err;
 
 	/* The host hands a cached image only to a successor. */
-	in_place = !cached && exec_in_place();
+	in_place = !cached && exec_in_place(keeps_creds);
 	if (in_place) {
 		/*
 		 * Instantiating runs the image's start function, while this
@@ -575,10 +662,23 @@ compiled:
 	if (ret)
 		goto err;
 
+	if (in_place)
+		old_cred = get_current_cred();
 	ret = begin_new_exec(bprm);
 	if (ret)
 		goto err;
 	// point of no return starts here
+
+	if (in_place) {
+		/* exec_may_change_creds() missed a change: never run it here. */
+		if (!exec_creds_equal(old_cred, current_cred())) {
+			pr_warn_ratelimited("%s: credentials changed by an exec in place\n",
+					    bprm->filename);
+			force_fatal_sig(SIGKILL);
+		}
+		put_cred(old_cred);
+		old_cred = NULL;
+	}
 
 	/*
 	 * This worker keeps the old image until it leaves or instantiates the
@@ -586,7 +686,7 @@ compiled:
 	 */
 	WRITE_ONCE(current_thread_info()->context_mm, NULL);
 	/* Either way, the task now owns the memory of its image. */
-	current_thread_info()->borrowed_user_memory = false;
+	exec_drop_image_cred();
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
@@ -617,7 +717,9 @@ err:
 	 * ending a worker does, so fail in place at most once per worker.
 	 */
 	if (in_place)
-		current_thread_info()->borrowed_user_memory = false;
+		exec_drop_image_cred();
+	if (old_cred)
+		put_cred(old_cred);
 	kfree(chunk);
 	return ret;
 }
