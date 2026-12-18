@@ -413,11 +413,43 @@ static bool exec_keeps_creds(struct linux_binprm *bprm)
  * worker owns its memory and later execs hand off as usual. If the parent
  * has already gone, the child is the last user, and handing off releases
  * the memory.
+ *
+ * A COPY clone's first exec, as when a shell forks to run a command, also
+ * runs in place, if no other task uses the snapshot: the host zeroes the
+ * snapshot's memory past the point of no return and instantiates the new
+ * image in it, or asks for a successor if the image cannot use that memory.
+ * That memory must be reused, not dropped for a new one. Only a garbage
+ * collection of the worker's own heap frees a dropped memory, and the worker
+ * then sits in Atomics.wait inside this kernel for the process's whole life:
+ * - V8 (Node, Chromium) never collects it there. Its memory reducer's timer
+ *   is a task on the isolate's own runner, which a blocked isolate never
+ *   runs, and nothing allocates to cross a limit. Each resident process held
+ *   one more reservation (8 GiB of address space in Node, about 10 GiB of
+ *   Chromium's 1 TiB sandbox) and about 17 MB more RSS, for as long as it
+ *   lived; Chromium then ran out of memories at 80 resident processes rather
+ *   than passing 120. Returning to the event loop for up to 50 ms did not
+ *   help.
+ * - SpiderMonkey (Firefox) collects it within about 5 s, through worker GC
+ *   timers that interrupt Atomics.wait, holding two reservations per process
+ *   until then.
+ * - Only Node's gc() frees it at once. An engine's external-memory trigger
+ *   (allocating and dropping a large ArrayBuffer) works in some engines but
+ *   leaves its own buffer as garbage.
+ * - No engine can detach or transfer a shared memory's buffer, and
+ *   memory.discard (memory-control, phase 1) would release pages, not the
+ *   reservation.
+ * Reusing the memory frees nothing and allocates nothing, so it does not
+ * depend on any engine's collector.
  */
 static bool exec_in_place(bool keeps_creds)
 {
-	return keeps_creds && current_thread_info()->borrowed_user_memory &&
-	       atomic_read(&current->mm->mm_users) > 1;
+	struct thread_info *ti = current_thread_info();
+	int users = atomic_read(&current->mm->mm_users);
+
+	if (!keeps_creds)
+		return false;
+	return (ti->borrowed_user_memory && users > 1) ||
+	       (ti->copied_user_memory && users == 1);
 }
 
 /* Past exec's last use of the memory and credentials this worker took on. */
@@ -426,6 +458,7 @@ static void exec_drop_image_cred(void)
 	struct thread_info *ti = current_thread_info();
 
 	ti->borrowed_user_memory = false;
+	ti->copied_user_memory = false;
 	if (ti->image_cred) {
 		put_cred(ti->image_cred);
 		ti->image_cred = NULL;
@@ -504,6 +537,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		current_thread_info()->exec_preparing = true;
 		ret = wasm_user_exec_prepare();
 		current_thread_info()->exec_preparing = false;
+		if (ret == WASM_EXEC_PREPARE_SUCCESSOR) {
+			in_place = false;
+			ret = spawn_exec_successor(bprm);
+		}
 	} else
 		ret = spawn_exec_successor(bprm);
 	if (ret)
@@ -549,7 +586,17 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	finalize_exec(bprm);
 
 	if (in_place) {
-		wasm_user_exec_instantiate();
+		/*
+		 * Instantiating a reused COPY snapshot runs the image's start
+		 * function only now, which gets no syscalls, as in
+		 * exec_prepare(). If it fails, the task dies, as one that
+		 * faulted in its new image would.
+		 */
+		current_thread_info()->exec_preparing = true;
+		ret = wasm_user_exec_instantiate();
+		current_thread_info()->exec_preparing = false;
+		if (ret)
+			force_fatal_sig(SIGSEGV);
 		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);

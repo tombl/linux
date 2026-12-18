@@ -47,6 +47,11 @@ struct thread_info {
 	 */
 	bool borrowed_user_memory;
 	/*
+	 * This worker made the task's user memory as a COPY clone's snapshot,
+	 * and the task has not exec'd since. See exec_in_place().
+	 */
+	bool copied_user_memory;
+	/*
 	 * The credentials the task had when this worker took on its user
 	 * memory, held while an exec may still run in place in this worker.
 	 * See exec_in_place().
@@ -73,6 +78,7 @@ struct thread_info {
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
+		.copied_user_memory = false,         \
 		.image_cred = NULL,                  \
 		.exec_preparing = false,             \
 	}

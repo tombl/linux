@@ -120,6 +120,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
+	task_thread_info(dst)->copied_user_memory = false;
 	task_thread_info(dst)->image_cred = NULL;
 	task_thread_info(dst)->exec_preparing = false;
 	return 0;
@@ -511,8 +512,12 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	}
 
 	task_thread_info(p)->bootstrap = bootstrap_args;
+	/* COPY needs !CLONE_VM, so the snapshot is this process's alone. */
+	if (user_memory == WASM_USER_MEMORY_COPY)
+		task_thread_info(p)->copied_user_memory = true;
 	/* exit_thread() puts it, even if the fork fails after this. */
-	if (task_thread_info(p)->borrowed_user_memory)
+	if (task_thread_info(p)->borrowed_user_memory ||
+	    task_thread_info(p)->copied_user_memory)
 		task_thread_info(p)->image_cred = get_cred(p->cred);
 	return 0;
 }
