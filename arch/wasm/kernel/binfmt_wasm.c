@@ -19,9 +19,6 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 
-/* For the mount's unique id, which nothing outside fs/ exports yet. */
-#include "../../../fs/mount.h"
-
 /* Four pages amortize host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
 #define WASM_ARG_LIMIT SZ_256K
@@ -477,12 +474,14 @@ static void exec_drop_image_cred(void)
  * does. The host drops its cache when the machine reboots, which restarts
  * the counters below.
  *
- * - mnt_id: the unique id of the mount the file was opened through, never
- *   reused within a boot. A live mount pins its superblock, and an overlay
- *   mount its layers, so the device and inode numbers that follow cannot
- *   name another filesystem's file while the id lives. (st_dev alone can:
- *   anonymous and block device numbers are reused once unmounted.) A file
- *   reached through two mounts gets two keys, which only costs a miss.
+ * - sb_id: the unique id of the superblock of the mount the file was
+ *   opened through, never reused within a boot. A live superblock pins its
+ *   device number, and an overlay its layers, so the device and inode
+ *   numbers that follow cannot name another filesystem's file while the id
+ *   lives. (st_dev alone can: anonymous and block device numbers are reused
+ *   once unmounted, and so can a superblock's address.) A file reached
+ *   through any mount of the same filesystem, as in every new mount
+ *   namespace or bind mount, gets the same key.
  * - What stat reports: device, inode number, size and times, and the change
  *   cookie (i_version) where the filesystem keeps one, queried so that the
  *   next change bumps it. For an overlay, these describe the upper or lower
@@ -491,7 +490,7 @@ static void exec_drop_image_cred(void)
  *   reuse a number.
  */
 struct wasm_exec_key {
-	u64 mnt_id;
+	u64 sb_id;
 	u64 dev;
 	u64 ino;
 	u64 change_cookie;
@@ -529,7 +528,7 @@ static u32 wasm_exec_key(struct file *file, struct wasm_exec_key *key)
 	    (STATX_INO | STATX_SIZE | STATX_MTIME | STATX_CTIME))
 		return 0;
 
-	key->mnt_id = real_mount(file->f_path.mnt)->mnt_id_unique;
+	key->sb_id = file->f_path.mnt->mnt_sb->s_unique_id;
 	key->dev = stat.dev;
 	key->ino = stat.ino;
 	if (stat.result_mask & STATX_CHANGE_COOKIE)
