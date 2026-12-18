@@ -75,6 +75,35 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
+/* Results of compile_cached(). */
+enum wasm_exec_cache {
+	/* Compile the image with compile_begin/write/end. */
+	WASM_EXEC_CACHE_MISS = 0,
+	/*
+	 * The host holds the compiled image, ready as if compile_end had
+	 * succeeded with this maximum_memory_pages, but only for a successor:
+	 * this exec must not run in place.
+	 */
+	WASM_EXEC_CACHE_HIT = 1,
+	/* Another exec is compiling the same image: ask again later. */
+	WASM_EXEC_CACHE_BUSY = 2,
+};
+
+#define WASM_EXEC_CACHE_IN_PLACE 1
+
+/*
+ * Looks an executable up in the host's compiled-image cache, before the
+ * kernel reads it. The key identifies the file's contents for as long as
+ * this boot lasts (see struct wasm_exec_key in binfmt_wasm.c); the kernel
+ * skips the call for a small file and for one it cannot key. After a miss,
+ * the host may cache the image that the next successful compile_end builds
+ * under that key, and other execs of it get WASM_EXEC_CACHE_BUSY until then.
+ * flags is WASM_EXEC_CACHE_IN_PLACE when this exec could run in place, which
+ * the host may prefer to a hit for an image that compiles quickly. Errors
+ * are those of compile_end.
+ */
+int wasm_import(user, compile_cached)(const void *key, u32 key_len,
+				      u32 maximum_memory_pages, u32 flags);
 int wasm_import(user, compile_begin)(u32 len);
 int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
 int wasm_import(user, compile_end)(u32 maximum_memory_pages);
