@@ -8,6 +8,7 @@
 #include <linux/irqchip.h>
 #include <linux/irqdomain.h>
 #include <linux/processor.h>
+#include <linux/sched.h>
 
 /*
  * Two-level pending bitmap. A wasm atomic wait can only watch a single
@@ -25,6 +26,8 @@ static DEFINE_PER_CPU(u64, timer_deadline_ns);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
+/* hwirqs that trigger_irq() moves off a busy target, see below */
+static DECLARE_BITMAP(irq_prefer_idle, NR_IRQS);
 
 /* set the pending bit, then the summary bit: consumers read in reverse */
 static void pend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
@@ -175,10 +178,39 @@ trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 					    /* at most, wake up: */ 1);
 }
 
+/*
+ * The kernel never preempts user code, so a cpu running it takes an irq only
+ * at its next kernel entry, which a compute-bound process can put off for
+ * seconds. An irq that wakes waiters, which any cpu can serve, goes to an
+ * idle cpu instead of a busy target, if there is one. With none idle, the
+ * woken task could not run before some cpu entered the kernel anyway.
+ */
+void wasm_irq_prefer_idle_cpu(unsigned int irq)
+{
+	set_bit(irq, irq_prefer_idle);
+}
+
+static unsigned int idle_cpu_for(unsigned int target)
+{
+	unsigned int cpu;
+
+	if (idle_cpu(target))
+		return target;
+	for_each_online_cpu_wrap(cpu, (target + 1) % nr_cpu_ids) {
+		if (idle_cpu(cpu))
+			return cpu;
+	}
+	return target;
+}
+
 __attribute__((export_name("trigger_irq"))) void
 trigger_irq(irq_hw_number_t irq)
 {
-	trigger_irq_for_cpu(READ_ONCE(irq_target[irq]), irq);
+	unsigned int cpu = READ_ONCE(irq_target[irq]);
+
+	if (IS_ENABLED(CONFIG_SMP) && test_bit(irq, irq_prefer_idle))
+		cpu = idle_cpu_for(cpu);
+	trigger_irq_for_cpu(cpu, irq);
 }
 
 void arch_local_irq_restore(unsigned long flags)
