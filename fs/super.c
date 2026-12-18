@@ -314,6 +314,9 @@ static void destroy_unused_super(struct super_block *s)
  *	Allocates and initializes a new &struct super_block.  alloc_super()
  *	returns a pointer new superblock or %NULL if allocation had failed.
  */
+/* Superblocks' s_unique_id, which unlike s_dev never comes round again. */
+static atomic64_t super_unique_ids = ATOMIC64_INIT(0);
+
 static struct super_block *alloc_super(struct file_system_type *type, int flags,
 				       struct user_namespace *user_ns)
 {
@@ -324,6 +327,7 @@ static struct super_block *alloc_super(struct file_system_type *type, int flags,
 	if (!s)
 		return NULL;
 
+	s->s_unique_id = atomic64_inc_return(&super_unique_ids);
 	s->s_user_ns = get_user_ns(user_ns);
 	init_rwsem(&s->s_umount);
 	lockdep_set_class(&s->s_umount, &type->s_umount_key);
