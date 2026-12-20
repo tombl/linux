@@ -19,7 +19,7 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 
-/* For the mount's unique id, which nothing outside fs/ exports yet. */
+/* For mounts' unique ids, which nothing outside fs/ exports yet. */
 #include "../../../fs/mount.h"
 
 /* Four pages amortize host calls without requiring a large kernel allocation. */
@@ -477,12 +477,15 @@ static void exec_drop_image_cred(void)
  * does. The host drops its cache when the machine reboots, which restarts
  * the counters below.
  *
- * - mnt_id: the unique id of the mount the file was opened through, never
- *   reused within a boot. A live mount pins its superblock, and an overlay
+ * - mnt_id: the unique id of the oldest live mount of the file's
+ *   superblock, never reused within a boot. A mount belongs to one
+ *   superblock, and while it lives it pins that superblock, and an overlay
  *   mount its layers, so the device and inode numbers that follow cannot
- *   name another filesystem's file while the id lives. (st_dev alone can:
- *   anonymous and block device numbers are reused once unmounted.) A file
- *   reached through two mounts gets two keys, which only costs a miss.
+ *   name another filesystem's file. (st_dev alone can: anonymous and block
+ *   device numbers are reused once unmounted, and so can a superblock's
+ *   address.) Every mount namespace and bind mount adds newer mounts of the
+ *   same superblock, so a file reached through any of them gets one key. If
+ *   the oldest mount goes away, the key changes, which only costs a miss.
  * - What stat reports: device, inode number, size and times, and the change
  *   cookie (i_version) where the filesystem keeps one, queried so that the
  *   next change bumps it. For an overlay, these describe the upper or lower
@@ -503,6 +506,16 @@ struct wasm_exec_key {
 	u32 generation;
 	u32 pad;
 };
+
+static u64 wasm_exec_oldest_mnt_id(struct super_block *sb)
+{
+	u64 id = U64_MAX;
+
+	guard(mount_locked_reader)();
+	for (struct mount *m = sb->s_mounts; m; m = m->mnt_next_for_sb)
+		id = min(id, m->mnt_id_unique);
+	return id;
+}
 
 /*
  * Returns the key's length, or 0 if the file cannot be keyed.
@@ -529,7 +542,7 @@ static u32 wasm_exec_key(struct file *file, struct wasm_exec_key *key)
 	    (STATX_INO | STATX_SIZE | STATX_MTIME | STATX_CTIME))
 		return 0;
 
-	key->mnt_id = real_mount(file->f_path.mnt)->mnt_id_unique;
+	key->mnt_id = wasm_exec_oldest_mnt_id(file->f_path.mnt->mnt_sb);
 	key->dev = stat.dev;
 	key->ino = stat.ino;
 	if (stat.result_mask & STATX_CHANGE_COOKIE)
