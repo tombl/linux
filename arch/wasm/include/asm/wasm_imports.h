@@ -136,7 +136,11 @@ void wasm_import(virtio, set_features)(u32 id, u64 features);
 
 void wasm_import(virtio, setup)(u32 id, u32 config_irq, u8 *config,
 				u32 config_len);
-void wasm_import(virtio, reset)(u32 id, u32 *done);
+/*
+ * Once the device has finished with guest memory, the host sets *done to 1
+ * and raises irq.
+ */
+void wasm_import(virtio, reset)(u32 id, u32 *done, u32 irq);
 
 void wasm_import(virtio, enable_vring)(u32 id, u32 index, u32 size,
 				       dma_addr_t desc, u32 irq);
