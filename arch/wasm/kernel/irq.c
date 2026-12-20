@@ -280,6 +280,9 @@ int wasm_alloc_irq(void)
 }
 void wasm_free_irq(int irq)
 {
-	WARN(!test_and_clear_bit(irq, irqalloc),
+	struct irq_data *data = irq_get_irq_data(irq);
+
+	/* irqalloc is indexed by hwirq, which needn't match the linux irq */
+	WARN(!data || !test_and_clear_bit(irqd_to_hwirq(data), irqalloc),
 	     "irq %d not allocated. double free?\n", irq);
 }
