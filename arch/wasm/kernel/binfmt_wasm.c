@@ -1,11 +1,13 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <asm/exec_cache.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/capability.h>
 #include <linux/cred.h>
+#include <linux/fs.h>
 #include <linux/highmem.h>
 #include <linux/jiffies.h>
 #include <linux/mm.h>
@@ -475,6 +477,7 @@ static void exec_drop_image_cred(void)
 
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
+	struct wasm_exec_lookup cache;
 	loff_t offset = 0;
 	u8 *chunk = NULL;
 	int ret;
@@ -491,19 +494,34 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	ret = file_get_size(bprm->file, &filesize);
 	if (ret < 0)
 		return ret;
-	if (filesize > U32_MAX)
-		return -EFBIG;
+
+	/*
+	 * Exec denies writes to the file until it is done, so the bytes read
+	 * below are the ones the key describes.
+	 */
 	keeps_creds = exec_keeps_creds(bprm);
+	ret = wasm_exec_cache_lookup(bprm->file, &filesize, &cache);
+	if (ret < 0)
+		return ret;
+	/* From here on, the host may hold an image to release. */
+	compiling = true;
+	if (cache.role == WASM_EXEC_HIT) {
+		ret = wasm_exec_cache_use(&cache, user_memory_limit_pages());
+		if (ret)
+			goto err;
+		goto compiled;
+	}
 
 	chunk_size = min_t(loff_t, filesize, WASM_EXEC_MAX_CHUNK_SIZE);
 	chunk = kmalloc(chunk_size, GFP_KERNEL);
-	if (!chunk)
-		return -ENOMEM;
+	if (!chunk) {
+		ret = -ENOMEM;
+		goto err;
+	}
 
 	ret = wasm_user_compile_begin((u32)filesize);
 	if (ret)
 		goto err;
-	compiling = true;
 
 	while (offset < filesize) {
 		u32 size = min_t(loff_t, filesize - offset, chunk_size);
@@ -524,13 +542,16 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 			goto err;
 	}
 
-	ret = wasm_user_compile_end(user_memory_limit_pages());
+	ret = wasm_user_compile_end(user_memory_limit_pages(),
+				    wasm_exec_cache_image(&cache));
+	wasm_exec_cache_compiled(&cache, ret);
 	if (ret)
 		goto err;
 
 	kfree(chunk);
 	chunk = NULL;
 
+compiled:
 	/* Fail on bad arguments before allocating the image's memory. */
 	ret = copy_args(bprm);
 	if (ret)
@@ -540,7 +561,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (in_place) {
 		/*
 		 * Instantiating runs the image's start function, while this
-		 * worker still hosts the parent's memory and exec can fail.
+		 * worker still hosts the parent's memory and exec can fail. The
+		 * host asks for a successor if it cannot run the image here,
+		 * including a cache hit whose Module this worker lacks.
 		 */
 		current_thread_info()->exec_preparing = true;
 		ret = wasm_user_exec_prepare();
@@ -615,8 +638,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		current_thread_info()->exec_handoff = true;
 	}
 
+	wasm_exec_cache_finish(&cache);
 	return 0;
 err:
+	wasm_exec_cache_finish(&cache);
 	/* This also frees the in-place memory or ends the successor. */
 	if (compiling)
 		wasm_user_compile_abort();
