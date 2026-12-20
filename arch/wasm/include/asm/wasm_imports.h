@@ -75,9 +75,44 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
+/*
+ * Drops the compiled image the page holds under handle, which compile_end()
+ * published: no exec will ask for it again. See exec_cache.c.
+ */
+void wasm_import(kernel, exec_cache_drop)(u32 handle);
+
+/*
+ * An image for the exec cache, shared with the host. The kernel sets handle
+ * and irq before compile_end(), which fills in the image's memory bounds and
+ * hands the module to the page. The page stores it under handle, then sets
+ * published to 1 and raises irq.
+ */
+struct wasm_exec_image {
+	u32 handle;
+	u32 irq;
+	u32 minimum_pages;
+	/* The image's own maximum, before any RLIMIT_AS. */
+	u32 maximum_pages;
+	u32 published;
+};
+
 int wasm_import(user, compile_begin)(u32 len);
 int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
-int wasm_import(user, compile_end)(u32 maximum_memory_pages);
+/*
+ * Validates and compiles the image, for an exec whose RLIMIT_AS allows
+ * maximum_memory_pages. With image, also publishes it for the exec cache,
+ * once it passes every check.
+ */
+int wasm_import(user, compile_end)(u32 maximum_memory_pages,
+				   struct wasm_exec_image *image);
+/*
+ * Makes the page's image under handle, which the exec cache found, this
+ * worker's image from the last successful compile_end, with these bounds.
+ * It runs in place in a worker that holds the image; exec_prepare() asks for
+ * a successor in one that does not.
+ */
+void wasm_import(user, exec_cached)(u32 handle, u32 minimum_pages,
+				    u32 maximum_pages);
 void wasm_import(user, compile_abort)(void);
 /* Lets the exec successor run, then ends this worker. */
 void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
@@ -86,7 +121,8 @@ void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
  * memory of the image from the last successful compile_end in this worker
  * and instantiate it, while exec can still fail (-ENOMEM, or -ENOEXEC if
  * instantiation fails; compile_abort() drops it). Past the point of no
- * return, exec_instantiate() installs it, which cannot fail.
+ * return, exec_instantiate() installs it, which cannot fail. For a cached
+ * image this worker lacks, it returns WASM_EXEC_PREPARE_SUCCESSOR.
  *
  * For a worker that hosts a COPY clone's own snapshot, exec_prepare() only
  * checks that the image can reuse the snapshot's memory, or returns
