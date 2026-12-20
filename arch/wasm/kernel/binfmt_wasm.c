@@ -1,5 +1,6 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <asm/exec_cache.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <linux/auxvec.h>
@@ -14,13 +15,11 @@
 #include <linux/personality.h>
 #include <linux/ptrace.h>
 #include <linux/random.h>
+#include <linux/sched/clock.h>
 #include <linux/sched/signal.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
-
-/* For mounts' unique ids, which nothing outside fs/ exports yet. */
-#include "../../../fs/mount.h"
 
 /* Four pages amortize host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
@@ -332,12 +331,18 @@ static int spawn_exec_successor(struct linux_binprm *bprm)
 {
 	char name[TASK_COMM_LEN + 16];
 	int name_len;
+	u64 started = sched_clock();
+	int ret;
 
 	name_len = scnprintf(name, sizeof(name), "%.*s (%d)", TASK_COMM_LEN - 1,
 			     kbasename(bprm->filename), task_pid_nr(current));
 
-	return wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
-				      WASM_USER_MEMORY_EXEC);
+	ret = wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
+				     WASM_USER_MEMORY_EXEC);
+	/* What an exec in place weighs a cache hit against. */
+	if (!ret)
+		wasm_exec_cache_note_successor(sched_clock() - started);
+	return ret;
 }
 
 /*
@@ -470,153 +475,9 @@ static void exec_drop_image_cred(void)
 	}
 }
 
-/*
- * The identity of an executable's contents, the key of the host's compiled
- * image cache: within one boot, two execs get the same key only if they
- * read the same bytes, assuming the filesystem reports changes the way stat
- * does. The host drops its cache when the machine reboots, which restarts
- * the counters below.
- *
- * - mnt_id: the unique id of the oldest live mount of the file's
- *   superblock, never reused within a boot. A mount belongs to one
- *   superblock, and while it lives it pins that superblock, and an overlay
- *   mount its layers, so the device and inode numbers that follow cannot
- *   name another filesystem's file. (st_dev alone can: anonymous and block
- *   device numbers are reused once unmounted, and so can a superblock's
- *   address.) Every mount namespace and bind mount adds newer mounts of the
- *   same superblock, so a file reached through any of them gets one key. If
- *   the oldest mount goes away, the key changes, which only costs a miss.
- * - What stat reports: device, inode number, size and times, and the change
- *   cookie (i_version) where the filesystem keeps one, queried so that the
- *   next change bumps it. For an overlay, these describe the upper or lower
- *   file that holds the data, so a copy-up changes the key.
- * - The generation of that file's inode, which tells apart inodes that
- *   reuse a number.
- */
-struct wasm_exec_key {
-	u64 mnt_id;
-	u64 dev;
-	u64 ino;
-	u64 change_cookie;
-	u64 size;
-	s64 mtime_sec;
-	s64 ctime_sec;
-	u32 mtime_nsec;
-	u32 ctime_nsec;
-	u32 generation;
-	u32 pad;
-};
-
-static u64 wasm_exec_oldest_mnt_id(struct super_block *sb)
-{
-	u64 id = U64_MAX;
-
-	guard(mount_locked_reader)();
-	for (struct mount *m = sb->s_mounts; m; m = m->mnt_next_for_sb)
-		id = min(id, m->mnt_id_unique);
-	return id;
-}
-
-/*
- * Returns the key's length, or 0 if the file cannot be keyed.
- *
- * The attributes come from the filesystem rather than from what the inode
- * last cached: FUSE and virtiofs keep attributes for a timeout, during which
- * a file the server changed would still describe its old contents. Forcing
- * the sync costs FUSE one GETATTR per exec and local filesystems nothing.
- * Exec has already checked permissions, so the getattr is not one the task
- * makes, and must not fail or log where the task could not stat the file.
- */
-static u32 wasm_exec_key(struct file *file, struct wasm_exec_key *key)
-{
-	struct kstat stat;
-
-	memset(key, 0, sizeof(*key));
-	if (vfs_getattr_nosec(&file->f_path, &stat,
-			      STATX_INO | STATX_SIZE | STATX_MTIME |
-				      STATX_CTIME | STATX_CHANGE_COOKIE,
-			      AT_STATX_FORCE_SYNC))
-		return 0;
-	if ((stat.result_mask & (STATX_INO | STATX_SIZE | STATX_MTIME |
-				 STATX_CTIME)) !=
-	    (STATX_INO | STATX_SIZE | STATX_MTIME | STATX_CTIME))
-		return 0;
-
-	key->mnt_id = wasm_exec_oldest_mnt_id(file->f_path.mnt->mnt_sb);
-	key->dev = stat.dev;
-	key->ino = stat.ino;
-	if (stat.result_mask & STATX_CHANGE_COOKIE)
-		key->change_cookie = stat.change_cookie;
-	key->size = stat.size;
-	key->mtime_sec = stat.mtime.tv_sec;
-	key->mtime_nsec = stat.mtime.tv_nsec;
-	key->ctime_sec = stat.ctime.tv_sec;
-	key->ctime_nsec = stat.ctime.tv_nsec;
-	key->generation = d_real_inode(file->f_path.dentry)->i_generation;
-	return sizeof(*key);
-}
-
-/* How long an exec waits for another to compile the same image. */
-#define WASM_EXEC_CACHE_BUSY_TIMEOUT (10 * HZ)
-
-/*
- * Smaller images compile about as fast as the host looks them up and starts
- * the successor a hit needs, so they skip the cache: no stat, no host call,
- * and no waiting a tick on another exec's compile.
- */
-#define WASM_EXEC_CACHE_MIN_SIZE SZ_256K
-
-/*
- * Asks the host for the image compiled from this file. Returns a
- * WASM_EXEC_CACHE_ value or an error. After a miss, the caller must end with
- * compile_end() or compile_abort(), which the host needs to finish or release
- * any entry that it reserved for the key, and read *filesize bytes: the size
- * the key describes.
- */
-static int wasm_exec_cache_lookup(struct linux_binprm *bprm, loff_t *filesize,
-				  bool in_place)
-{
-	struct wasm_exec_key key;
-	u32 key_len;
-	unsigned long deadline = jiffies + WASM_EXEC_CACHE_BUSY_TIMEOUT;
-	u32 flags = in_place ? WASM_EXEC_CACHE_IN_PLACE : 0;
-	int ret;
-
-	if (*filesize < WASM_EXEC_CACHE_MIN_SIZE)
-		return WASM_EXEC_CACHE_MISS;
-
-	/*
-	 * The key's stat may find a size that FUSE had not yet seen within its
-	 * attribute timeout. The inode now has it too, so read that many bytes.
-	 */
-	key_len = wasm_exec_key(bprm->file, &key);
-	if (key_len)
-		*filesize = key.size;
-	if (*filesize > U32_MAX)
-		return -EFBIG;
-	if (*filesize < WASM_EXEC_CACHE_MIN_SIZE)
-		return WASM_EXEC_CACHE_MISS;
-
-	for (;;) {
-		/* With no key, the host would only answer a miss. */
-		if (!key_len)
-			return WASM_EXEC_CACHE_MISS;
-		ret = wasm_user_compile_cached(&key, key_len,
-					       user_memory_limit_pages(), flags);
-		if (ret != WASM_EXEC_CACHE_BUSY)
-			return ret;
-		if (fatal_signal_pending(current))
-			return -EINTR;
-		/* Compile it ourselves, uncached, rather than wait on and on. */
-		if (time_after(jiffies, deadline))
-			key_len = 0;
-		else
-			schedule_timeout_killable(1);
-	}
-}
-
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
+	struct wasm_exec_lookup cache;
 	loff_t offset = 0;
 	u8 *chunk = NULL;
 	int ret;
@@ -640,13 +501,17 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	 * below are the ones the key describes.
 	 */
 	keeps_creds = exec_keeps_creds(bprm);
-	ret = wasm_exec_cache_lookup(bprm, &filesize, exec_in_place(keeps_creds));
+	ret = wasm_exec_cache_lookup(bprm->file, &filesize,
+				     exec_in_place(keeps_creds), &cache);
 	if (ret < 0)
 		return ret;
-	/* From here on, the host holds an image or a reservation to release. */
+	/* From here on, the host may hold an image to release. */
 	compiling = true;
-	if (ret == WASM_EXEC_CACHE_HIT) {
+	if (cache.role == WASM_EXEC_HIT) {
 		cached = true;
+		ret = wasm_exec_cache_use(&cache, user_memory_limit_pages());
+		if (ret)
+			goto err;
 		goto compiled;
 	}
 
@@ -680,7 +545,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 			goto err;
 	}
 
-	ret = wasm_user_compile_end(user_memory_limit_pages());
+	ret = wasm_user_compile_end(user_memory_limit_pages(),
+				    wasm_exec_cache_image(&cache));
+	wasm_exec_cache_compiled(&cache, ret);
 	if (ret)
 		goto err;
 
@@ -757,6 +624,8 @@ compiled:
 		current_thread_info()->exec_preparing = false;
 		if (ret)
 			force_fatal_sig(SIGSEGV);
+		else
+			wasm_exec_cache_note_in_place(&cache);
 		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);
@@ -767,8 +636,10 @@ compiled:
 		current_thread_info()->exec_handoff = true;
 	}
 
+	wasm_exec_cache_finish(&cache);
 	return 0;
 err:
+	wasm_exec_cache_finish(&cache);
 	/* This also frees the in-place memory or ends the successor. */
 	if (compiling)
 		wasm_user_compile_abort();

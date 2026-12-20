@@ -75,38 +75,43 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
-/* Results of compile_cached(). */
-enum wasm_exec_cache {
-	/* Compile the image with compile_begin/write/end. */
-	WASM_EXEC_CACHE_MISS = 0,
-	/*
-	 * The host holds the compiled image, ready as if compile_end had
-	 * succeeded with this maximum_memory_pages, but only for a successor:
-	 * this exec must not run in place.
-	 */
-	WASM_EXEC_CACHE_HIT = 1,
-	/* Another exec is compiling the same image: ask again later. */
-	WASM_EXEC_CACHE_BUSY = 2,
-};
-
-#define WASM_EXEC_CACHE_IN_PLACE 1
+/*
+ * Drops the compiled image the page holds under handle, which compile_end()
+ * published: no exec will ask for it again. See exec_cache.c.
+ */
+void wasm_import(kernel, exec_cache_drop)(u32 handle);
 
 /*
- * Looks an executable up in the host's compiled-image cache, before the
- * kernel reads it. The key identifies the file's contents for as long as
- * this boot lasts (see struct wasm_exec_key in binfmt_wasm.c); the kernel
- * skips the call for a small file and for one it cannot key. After a miss,
- * the host may cache the image that the next successful compile_end builds
- * under that key, and other execs of it get WASM_EXEC_CACHE_BUSY until then.
- * flags is WASM_EXEC_CACHE_IN_PLACE when this exec could run in place, which
- * the host may prefer to a hit for an image that compiles quickly. Errors
- * are those of compile_end.
+ * An image for the exec cache, shared with the host. The kernel sets handle
+ * and irq before compile_end(), which fills in the image's memory bounds and
+ * hands the module to the page. The page stores it under handle, then sets
+ * published to 1 and raises irq.
  */
-int wasm_import(user, compile_cached)(const void *key, u32 key_len,
-				      u32 maximum_memory_pages, u32 flags);
+struct wasm_exec_image {
+	u32 handle;
+	u32 irq;
+	u32 minimum_pages;
+	/* The image's own maximum, before any RLIMIT_AS. */
+	u32 maximum_pages;
+	u32 published;
+};
+
 int wasm_import(user, compile_begin)(u32 len);
 int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
-int wasm_import(user, compile_end)(u32 maximum_memory_pages);
+/*
+ * Validates and compiles the image, for an exec whose RLIMIT_AS allows
+ * maximum_memory_pages. With image, also publishes it for the exec cache,
+ * once it passes every check.
+ */
+int wasm_import(user, compile_end)(u32 maximum_memory_pages,
+				   struct wasm_exec_image *image);
+/*
+ * Makes the page's image under handle, which the exec cache found, this
+ * worker's image from the last successful compile_end, with these bounds.
+ * Only a successor can run it.
+ */
+void wasm_import(user, exec_cached)(u32 handle, u32 minimum_pages,
+				    u32 maximum_pages);
 void wasm_import(user, compile_abort)(void);
 /* Lets the exec successor run, then ends this worker. */
 void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
