@@ -2,7 +2,6 @@
 #define pr_fmt(fmt) "virtio-wasm: " fmt
 
 #include <asm/wasm_imports.h>
-#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -14,6 +13,7 @@
 #include <linux/virtio_config.h>
 #include <linux/virtio_ring.h>
 #include <linux/virtio.h>
+#include <linux/wait.h>
 
 #define to_virtio_wasm_device(_plat_dev) \
 	container_of(_plat_dev, struct virtio_wasm_device, vdev)
@@ -117,11 +117,25 @@ static void vw_set_status(struct virtio_device *vdev, u8 status)
 	}
 }
 
+/*
+ * The host finishes a reset asynchronously. It then sets the device's
+ * reset_done and raises reset_irq, which every device shares, and the handler
+ * wakes the resets waiting on reset_wait to check their own word.
+ */
+static int reset_irq;
+static DECLARE_WAIT_QUEUE_HEAD(reset_wait);
+
+static irqreturn_t vw_reset_interrupt(int irq, void *dev_id)
+{
+	wake_up(&reset_wait);
+	return IRQ_HANDLED;
+}
+
 static void _reset(void *arg)
 {
 	struct virtio_wasm_device *vw_dev = arg;
 
-	wasm_virtio_reset(vw_dev->host_id, &vw_dev->reset_done);
+	wasm_virtio_reset(vw_dev->host_id, &vw_dev->reset_done, reset_irq);
 }
 
 static void vw_reset(struct virtio_device *vdev)
@@ -130,15 +144,21 @@ static void vw_reset(struct virtio_device *vdev)
 
 	vw_set_status(vdev, 0);
 	WRITE_ONCE(vw_dev->reset_done, 0);
+	/*
+	 * Steer the wakeup to the cpu that will be idle while we sleep: one
+	 * running user code would only take the irq at its next syscall.
+	 */
+	irq_set_affinity(reset_irq, cpumask_of(raw_smp_processor_id()));
 	wasm_kernel_run_on_main(_reset, vw_dev);
 
 	/*
 	 * The host may still be completing requests whose buffers it reads or
 	 * writes in place. The driver frees those buffers once reset returns, so
-	 * wait until the host says it has finished with them.
+	 * wait until the host says it has finished with them. Waiting also keeps
+	 * the reset ahead of whatever the driver asks of the host next, such as
+	 * enabling a vring, even from another cpu.
 	 */
-	while (!smp_load_acquire(&vw_dev->reset_done))
-		msleep(1);
+	wait_event(reset_wait, smp_load_acquire(&vw_dev->reset_done));
 }
 
 /*
@@ -471,7 +491,40 @@ static struct platform_driver virtio_wasm_driver = {
 	},
 };
 
-module_platform_driver(virtio_wasm_driver);
+static int __init virtio_wasm_init(void)
+{
+	int rc;
+
+	reset_irq = wasm_alloc_irq();
+	if (reset_irq < 0)
+		return reset_irq;
+
+	rc = request_irq(reset_irq, vw_reset_interrupt, 0, "virtio-wasm-reset",
+			 NULL);
+	if (rc)
+		goto free_irq_nr;
+
+	rc = platform_driver_register(&virtio_wasm_driver);
+	if (rc)
+		goto free_irq;
+
+	return 0;
+
+free_irq:
+	free_irq(reset_irq, NULL);
+free_irq_nr:
+	wasm_free_irq(reset_irq);
+	return rc;
+}
+module_init(virtio_wasm_init);
+
+static void __exit virtio_wasm_exit(void)
+{
+	platform_driver_unregister(&virtio_wasm_driver);
+	free_irq(reset_irq, NULL);
+	wasm_free_irq(reset_irq);
+}
+module_exit(virtio_wasm_exit);
 
 MODULE_DESCRIPTION("Platform bus driver for WebAssembly virtio devices");
 MODULE_LICENSE("GPL");
