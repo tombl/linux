@@ -2,6 +2,7 @@
 #include <asm/delay.h>
 #include <asm/globals.h>
 #include <asm/sysmem.h>
+#include <asm/switch_to.h>
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>

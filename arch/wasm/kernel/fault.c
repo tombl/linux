@@ -211,8 +211,6 @@ unmapped:
 	force_sig_fault(SIGSEGV, SEGV_MAPERR, (void __user *)addr);
 }
 
-void wasm_finish_handler_escape(void);
-
 /* A poll or a page fault interrupts computation, never a syscall to restart. */
 static noinline void user_trap(unsigned long addr, bool write, bool fault)
 {

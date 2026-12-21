@@ -16,7 +16,20 @@ struct wasm_user_tlb {
 	} victim[512];
 };
 
+/* Kernel exports bound directly to imports in transformed modules. */
+struct siginfo;
+long wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
+		  unsigned long arg2, unsigned long arg3, unsigned long arg4,
+		  unsigned long arg5);
+unsigned long wasm_get_thread_area(void);
+int wasm_copy_active_siginfo(struct siginfo __user *to);
+void wasm_clear_active_siginfo(void);
 unsigned long wasm_user_tlb(void);
+unsigned long wasm_user_pgd(void);
+unsigned long wasm_fault(unsigned long addr, int write);
+void wasm_user_poll(void);
+
+void wasm_finish_handler_escape(void);
 
 /* Bracket every interval in which a worker can hold a translated pointer. */
 void wasm_enter_user(void);

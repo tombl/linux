@@ -99,8 +99,6 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 	}
 }
 
-void wasm_finish_handler_escape(void);
-
 /*
  * Userspace imports this export as linux.syscall, and the host links it
  * directly, so a syscall is a wasm-to-wasm call with no JS frame. The number,
