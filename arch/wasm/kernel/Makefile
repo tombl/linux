@@ -11,7 +11,6 @@ obj-y += \
 	process.o \
 	ptrace.o \
 	fault.o \
-	semaphore.o \
 	sections.o \
 	setup.o \
 	signal.o \
