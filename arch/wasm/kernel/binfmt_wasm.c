@@ -1,6 +1,5 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
@@ -21,7 +20,6 @@
 /* Four pages amortize host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
 #define WASM_ARG_LIMIT SZ_256K
-#define WASM32_MAX_MEMORY_PAGES (1U << (32 - PAGE_SHIFT))
 #define WASM_PAGE_SIZE SZ_64K
 
 /*
@@ -47,15 +45,6 @@ struct wasm_exec_args {
 
 static int load_wasm_binary(struct linux_binprm *bprm);
 
-static u32 user_memory_limit_pages(void)
-{
-	unsigned long limit = rlimit(RLIMIT_AS);
-
-	/* WebAssembly memory limits are an intentional exec-time snapshot. */
-	return limit == RLIM_INFINITY ? WASM32_MAX_MEMORY_PAGES :
-				       limit / WASM_PAGE_SIZE;
-}
-
 static struct linux_binfmt wasm_format = {
 	.module = THIS_MODULE,
 	.load_binary = load_wasm_binary,
@@ -70,136 +59,6 @@ static int file_get_size(struct file *f, loff_t *size)
 		return ret;
 	*size = stat.size;
 	return 0;
-}
-
-struct wasm_reader {
-	const u8 *pos, *end;
-};
-
-static int read_u8(struct wasm_reader *r, u8 *out)
-{
-	if (r->pos >= r->end)
-		return -ENOEXEC;
-	*out = *r->pos++;
-	return 0;
-}
-
-static int read_u32(struct wasm_reader *r, u32 *out)
-{
-	u32 value = 0;
-
-	for (int shift = 0; shift < 35; shift += 7) {
-		u8 byte;
-
-		if (read_u8(r, &byte))
-			return -ENOEXEC;
-		if (shift == 28 && byte > 0x0f)
-			return -ENOEXEC;
-		value |= (u32)(byte & 0x7f) << shift;
-		if (!(byte & 0x80)) {
-			*out = value;
-			return 0;
-		}
-	}
-	return -ENOEXEC;
-}
-
-static int read_name(struct wasm_reader *r, const u8 **name, u32 *len)
-{
-	if (read_u32(r, len) || *len > r->end - r->pos)
-		return -ENOEXEC;
-	*name = r->pos;
-	r->pos += *len;
-	return 0;
-}
-
-static int read_limits(struct wasm_reader *r, u8 *flags, u32 *min)
-{
-	u32 max;
-
-	if (read_u8(r, flags) || (*flags & ~3) || read_u32(r, min))
-		return -ENOEXEC;
-	if ((*flags & 1) && read_u32(r, &max))
-		return -ENOEXEC;
-	return 0;
-}
-
-static bool name_is(const u8 *name, u32 len, const char *expected)
-{
-	return len == strlen(expected) && !memcmp(name, expected, len);
-}
-
-/*
- * Find the minimum size, in pages, of the env.memory import, which is the
- * module's initial image: data, globals and its shadow stack. The import
- * section precedes everything but types, so it is in the first chunk.
- */
-static int wasm_image_pages(const u8 *module, size_t size, u32 *pages)
-{
-	struct wasm_reader r = { module + 8, module + size };
-
-	while (r.pos < r.end) {
-		struct wasm_reader section;
-		u32 count, len;
-		u8 id;
-
-		if (read_u8(&r, &id) || read_u32(&r, &len) ||
-		    len > r.end - r.pos)
-			return -ENOEXEC;
-		section = (struct wasm_reader){ r.pos, r.pos + len };
-		r.pos += len;
-		if (id == 0 || id == 1)
-			continue;
-		if (id != 2)
-			break;
-
-		if (read_u32(&section, &count))
-			return -ENOEXEC;
-		while (count--) {
-			const u8 *module_name, *field;
-			u32 module_len, field_len, index, min;
-			u8 kind, byte, flags;
-
-			if (read_name(&section, &module_name, &module_len) ||
-			    read_name(&section, &field, &field_len) ||
-			    read_u8(&section, &kind))
-				return -ENOEXEC;
-			switch (kind) {
-			case 0: /* function */
-				if (read_u32(&section, &index))
-					return -ENOEXEC;
-				break;
-			case 1: /* table */
-				if (read_u8(&section, &byte) ||
-				    read_limits(&section, &flags, &min))
-					return -ENOEXEC;
-				break;
-			case 2: /* memory */
-				if (read_limits(&section, &flags, &min))
-					return -ENOEXEC;
-				if (name_is(module_name, module_len, "env") &&
-				    name_is(field, field_len, "memory")) {
-					*pages = min;
-					return 0;
-				}
-				break;
-			case 3: /* global */
-				if (read_u8(&section, &byte) ||
-				    read_u8(&section, &byte))
-					return -ENOEXEC;
-				break;
-			case 4: /* tag */
-				if (read_u8(&section, &byte) ||
-				    read_u32(&section, &index))
-					return -ENOEXEC;
-				break;
-			default:
-				return -ENOEXEC;
-			}
-		}
-		break;
-	}
-	return -ENOEXEC;
 }
 
 static void create_wasm_auxv(unsigned long *auxv, struct linux_binprm *bprm,
@@ -359,9 +218,6 @@ static int map_wasm_image(u32 pages)
 	unsigned long addr;
 	struct mm_struct *mm = current->mm;
 
-	if (!pages || pages > STACK_TOP / WASM_PAGE_SIZE)
-		return -ENOMEM;
-
 	/* Never replace the argument stack: fail if they would overlap. */
 	addr = vm_mmap(NULL, 0, size, PROT_READ | PROT_WRITE,
 		       MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, 0);
@@ -416,18 +272,23 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 			ret = -EIO;
 			goto err;
 		}
-		if (!chunk_offset) {
-			ret = wasm_image_pages(chunk, read, &image_pages);
-			if (ret)
-				goto err;
-		}
 		ret = wasm_user_compile_write(chunk, (u32)chunk_offset,
 					      (u32)read);
 		if (ret)
 			goto err;
 	}
 
-	ret = wasm_user_compile_end(user_memory_limit_pages());
+	ret = wasm_user_compile_end();
+	if (ret < 0)
+		goto err;
+	image_pages = ret;
+	if (!image_pages || image_pages > STACK_TOP / WASM_PAGE_SIZE) {
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	/* No start function runs until the new mm is installed. */
+	ret = wasm_user_exec_prepare((unsigned long)bprm->mm->pgd);
 	if (ret)
 		goto err;
 
@@ -438,9 +299,6 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (ret)
 		goto err;
 	// point of no return starts here
-
-	/* Nothing services remote access until the new image is installed. */
-	WRITE_ONCE(current_thread_info()->context_mm, NULL);
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
@@ -460,23 +318,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	finalize_exec(bprm);
 
-	/*
-	 * Every exec replaces the image in this worker. The image's memory is
-	 * the mm, so instantiating it allocates nothing, and its start function
-	 * runs on first entry, in the new mm. A failure here is past the point
-	 * of no return, like a failed mapping in ELF.
-	 */
-	current_thread_info()->exec_preparing = true;
-	ret = wasm_user_exec_prepare();
-	current_thread_info()->exec_preparing = false;
-	if (ret)
-		goto err;
-	compiling = false;
-
 	wasm_user_exec_instantiate();
-	WRITE_ONCE(current_thread_info()->context_mm, current->mm);
-	/* Serve remote access queued while there was no context. */
-	wasm_service_remote_request(current);
 	/* Enter the new image on the way back to userspace. */
 	current_thread_info()->exec_restart = true;
 
