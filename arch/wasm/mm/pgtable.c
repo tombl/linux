@@ -81,9 +81,7 @@ void wasm_enter_user(void)
 
 	/* A cleared primary tag names page zero. Only slot zero can
 	 * match that tag, so initialize it with the tag of slot one.
-	 * Packed victim entries use zero itself as the empty value.
 	 */
-	BUILD_BUG_ON(offsetof(struct wasm_user_tlb, victim) != 4096);
 	BUILD_BUG_ON(sizeof(*tlb) != 8192);
 	memset(tlb, 0, sizeof(*tlb));
 	tlb->primary[0].read_tag = PAGE_SIZE;

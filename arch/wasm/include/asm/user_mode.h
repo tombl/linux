@@ -10,10 +10,7 @@ struct wasm_user_tlb {
 	struct {
 		unsigned int read_tag, read_delta;
 		unsigned int write_tag, write_delta;
-	} primary[256];
-	struct {
-		unsigned int read, write;
-	} victim[512];
+	} primary[512];
 };
 
 /* Kernel exports bound directly to imports in transformed modules. */
