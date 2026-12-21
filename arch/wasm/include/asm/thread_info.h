@@ -28,6 +28,8 @@ struct thread_info {
 	const struct kernel_siginfo *active_siginfo;
 	/* A signal handler escaped; rethrow on the way out of the syscall. */
 	unsigned int handler_escaped;
+	/* Counts SA_WASM_CANCEL handlers run, for wasm_do_syscall(). */
+	unsigned int cancel_signals;
 	/* Set from copy_thread() until the task's worker first runs it. */
 	struct task_bootstrap_args *bootstrap;
 	/* An exec replaced the user image in place; restart it on the way out. */
