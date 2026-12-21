@@ -2,9 +2,9 @@
 #include <linux/rcupdate.h>
 #include <linux/syscalls.h>
 #include <asm/irq.h>
-#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 
+#define sys_mmap2 sys_wasm_mmap2
 #define sys_sigaltstack sys_wasm_sigaltstack
 #undef __SYSCALL
 #define __SYSCALL(nr, sym) asmlinkage long sym(const struct pt_regs *regs);
@@ -19,6 +19,7 @@ syscall_handler_t syscall_table[__NR_syscalls] = {
 	[0 ... __NR_syscalls - 1] = (syscall_handler_t)sys_ni_syscall,
 #include <asm/unistd.h>
 #undef sys_sigaltstack
+#undef sys_mmap2
 };
 
 static noinline long wasm_do_syscall(long nr, unsigned long arg0,
@@ -27,14 +28,6 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 				     unsigned long arg5)
 {
 	struct pt_regs *regs = current_pt_regs();
-
-	/*
-	 * A start function, run by an exec in place before the exec commits,
-	 * gets no syscalls: they would act for the old image, nested in exec.
-	 * wasm_copy_active_siginfo() refuses it too.
-	 */
-	if (unlikely(current_thread_info()->exec_preparing))
-		return -ENOSYS;
 
 	regs->syscall_args[0] = arg0;
 	regs->syscall_args[1] = arg1;
@@ -63,19 +56,11 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		 * for it.
 		 */
 		wasm_timer_check();
-		wasm_service_remote_request(current);
 
 		if (nr < 0 || nr >= ARRAY_SIZE(syscall_table))
 			regs->syscall_return = -ENOSYS;
 		else
 			regs->syscall_return = syscall_table[nr](regs);
-
-		/*
-		 * A successful exec continues in its successor worker, which
-		 * completes this return to userspace in the new image.
-		 */
-		if (unlikely(current_thread_info()->exec_handoff))
-			wasm_user_exec_handoff();
 
 		syscall_exit_to_user_mode(regs);
 		regs->user_mode = 1;
@@ -102,12 +87,8 @@ void wasm_finish_handler_escape(void);
  * (i32, i32 x 6) -> i32 on wasm32. See asm/syscall_wrapper.h for how a 64-bit
  * argument spans two slots.
  *
- * A successful execve never returns here: the old instance's worker hands
- * the task to its successor, which finishes the return in the new image on
- * a fresh kernel stack. The old worker's stack is retired with it, including
- * the frames of a syscall that delivered a signal whose handler called
- * execve. An exec in place unwinds to run_user() instead, which enters the
- * new image with that stack reclaimed.
+ * Exec unwinds to run_user(), which enters the new image with the
+ * old image's shadow stack reclaimed.
  *
  * A signal handler that escaped through an exception, such as siglongjmp(),
  * left the kernel frames beneath it to finish normally. Its exception is
@@ -153,4 +134,15 @@ wasm_get_thread_area(void)
 {
 	struct thread_info *ti = task_thread_info(current);
 	return ti->tp_value;
+}
+
+/* mmap2 offsets use 4 KiB units independently of the Linux page size. */
+SYSCALL_DEFINE6(wasm_mmap2, unsigned long, addr, unsigned long, len,
+		unsigned long, prot, unsigned long, flags,
+		unsigned long, fd, unsigned long, offset)
+{
+	if (offset & (~PAGE_MASK >> 12))
+		return -EINVAL;
+	return ksys_mmap_pgoff(addr, len, prot, flags, fd,
+			       offset >> (PAGE_SHIFT - 12));
 }

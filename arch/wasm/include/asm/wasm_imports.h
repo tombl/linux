@@ -35,49 +35,22 @@ void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 enum wasm_user_memory {
 	WASM_USER_MEMORY_NONE = 0,
 	WASM_USER_MEMORY_SHARE = 1,
-	WASM_USER_MEMORY_COPY = 2,
-	WASM_USER_MEMORY_EXEC = 3,
 };
 
-/* See asm/spawn.h. */
-struct wasm_spawn_wait;
-
-/*
- * spawn_worker never blocks: the new worker may not start until another one
- * exits, so the kernel sleeps for the result instead, see
- * wasm_spawn_worker_wait(). WASM_USER_MEMORY_COPY and WASM_USER_MEMORY_EXEC
- * take a wait, and the others pass NULL.
- *
- * For WASM_USER_MEMORY_COPY, success means the destination worker has
- * completed its private snapshot; allocation failure is -ENOMEM.
- *
- * WASM_USER_MEMORY_EXEC spawns the successor of the calling worker, which
- * hosts the image from the last successful compile_end. Success means the
- * successor has allocated the image's memory and instantiated it, and is
- * waiting for user_exec_handoff() before it calls fn(arg). compile_abort()
- * ends a successor that never received the handoff.
- */
+/* A user worker inherits the compiled module and binds the child's PGD. */
 int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 				      char *name, size_t name_len,
-				      enum wasm_user_memory user_memory,
-				      struct wasm_spawn_wait *wait);
+				      enum wasm_user_memory user_memory);
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
 int wasm_import(user, compile_begin)(u32 len);
 int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
-int wasm_import(user, compile_end)(u32 maximum_memory_pages);
+/* Returns the initial user image size in pages, or a negative errno. */
+int wasm_import(user, compile_end)(void);
 void wasm_import(user, compile_abort)(void);
-/* Lets the exec successor run, then ends this worker. */
-void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
-/*
- * Exec in place, for a worker that hosts borrowed user memory: allocate the
- * memory of the image from the last successful compile_end in this worker
- * and instantiate it, while exec can still fail (-ENOMEM, or -ENOEXEC if
- * instantiation fails; compile_abort() drops it). Past the point of no
- * return, exec_instantiate() installs it, which cannot fail.
- */
-int wasm_import(user, exec_prepare)(void);
+/* Instantiate the transformed module without running its initializer. */
+int wasm_import(user, exec_prepare)(unsigned long pgd);
 void wasm_import(user, exec_instantiate)(void);
 /*
  * Abandons the user stack and returns from call() with true, so the kernel
@@ -105,14 +78,6 @@ int wasm_import(user, call_siginfo_handler)(uintptr_t trampoline, uintptr_t fn,
 /* Throws the exception a handler escaped with. Never returns. */
 void __noreturn wasm_import(user, rethrow)(void);
 void wasm_import(user, halt_signal_handler)(void);
-
-int wasm_import(user, read)(void *to, const void __user *from, unsigned long n);
-int wasm_import(user, write)(void __user *to, const void *from, unsigned long n);
-int wasm_import(user, write_zeroes)(void __user *to, unsigned long n);
-int wasm_import(user, futex_atomic_op)(int *oldval, u32 __user *uaddr,
-				       int op, int oparg);
-int wasm_import(user, futex_atomic_cmpxchg)(u32 *oldval, u32 __user *uaddr,
-					    u32 expected, u32 replacement);
 
 #ifdef CONFIG_VIRTIO_WASM
 void wasm_import(virtio, set_features)(u32 id, u64 features);

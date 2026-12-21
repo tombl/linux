@@ -8,12 +8,7 @@ struct kernel_siginfo;
 struct mm_struct;
 struct task_bootstrap_args;
 
-/*
- * A remote wake changes the value parked workers wait on, so publishing a
- * request cannot race between their mailbox check and atomic.wait().
- */
 #define WASM_CPU_PARKED		(-1)
-#define WASM_CPU_REMOTE_WAKE	(-2)
 /* The task's fork failed before it ever ran; its worker must leave. */
 #define WASM_CPU_CANCELLED	(-3)
 
@@ -29,20 +24,14 @@ struct thread_info {
 	int preempt_count;
 	int cpu; // this is for the kernel
 	atomic_t running_cpu; // negative means unscheduled
-	/* The mm represented by this worker's local JS user context. */
-	struct mm_struct *context_mm;
 	unsigned long tp_value;
 	const struct kernel_siginfo *active_siginfo;
 	/* A signal handler escaped; rethrow on the way out of the syscall. */
 	unsigned int handler_escaped;
-	/* Unused: exec now always runs in place. Drop with syscall.c's check. */
-	bool exec_handoff;
 	/* Set from copy_thread() until the task's worker first runs it. */
 	struct task_bootstrap_args *bootstrap;
 	/* An exec replaced the user image in place; restart it on the way out. */
 	bool exec_restart;
-	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
-	bool exec_preparing;
 };
 
 #ifndef current_thread_info
@@ -56,12 +45,9 @@ struct thread_info {
 		.preempt_count = INIT_PREEMPT_COUNT, \
 		.cpu = 0,                            \
 		.running_cpu = ATOMIC_INIT(0),       \
-		.context_mm = NULL,                  \
 		.tp_value = U32_MAX,                 \
 		.active_siginfo = NULL,              \
-		.exec_handoff = false,               \
 		.exec_restart = false,               \
-		.exec_preparing = false,             \
 	}
 
 #include <asm-generic/thread_info_tif.h>

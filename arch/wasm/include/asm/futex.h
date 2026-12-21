@@ -6,7 +6,9 @@
 #include <linux/futex.h>
 #include <linux/uaccess.h>
 
-#include <asm/wasm_imports.h>
+int wasm_user_futex_atomic_op(int *oldval, u32 __user *uaddr, int op, int oparg);
+int wasm_user_futex_atomic_cmpxchg(u32 *oldval, u32 __user *uaddr,
+				  u32 expected, u32 replacement);
 
 static inline int arch_futex_atomic_op_inuser(int op, int oparg, int *oval,
 					      u32 __user *uaddr)

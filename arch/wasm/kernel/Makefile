@@ -10,7 +10,7 @@ obj-y += \
 	irq.o \
 	process.o \
 	ptrace.o \
-	remote_vm.o \
+	fault.o \
 	semaphore.o \
 	sections.o \
 	setup.o \

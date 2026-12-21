@@ -7,7 +7,6 @@
 #define __ARCH_WANT_SET_GET_RLIMIT
 #define __ARCH_WANT_TIME32_SYSCALLS
 #define __ARCH_WANT_SYNC_FILE_RANGE2
-#define __ARCH_WANT_NO_MEMORY_SYSCALLS
 #define __ARCH_WANT_NO_RT_SIGRETURN
 
 #include <asm-generic/unistd.h>

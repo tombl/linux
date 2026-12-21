@@ -1,7 +1,5 @@
 #include <asm/delay.h>
 #include <asm/globals.h>
-#include <asm/remote_vm.h>
-#include <asm/spawn.h>
 #include <asm/sysmem.h>
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
@@ -13,7 +11,7 @@
 /*
  * A new task's worker may start long after copy_thread(), and copy_process()
  * can still fail after copy_thread(), for example when a fatal signal arrives
- * while a COPY clone sleeps for its snapshot. The failed task and its stack
+ * while the fork is in progress. The failed task and its stack
  * are freed, so the worker must not wait on them, or it later runs whichever
  * task reuses that memory alongside that task's own worker. The worker and
  * exit_thread() agree on its fate through state, which lives here because
@@ -107,13 +105,10 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	*dst = *src;
 	atomic_set(&task_thread_info(dst)->running_cpu, WASM_CPU_PARKED);
-	task_thread_info(dst)->context_mm = NULL;
 	task_thread_info(dst)->active_siginfo = NULL;
 	task_thread_info(dst)->handler_escaped = 0;
-	task_thread_info(dst)->exec_handoff = false;
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
-	task_thread_info(dst)->exec_preparing = false;
 	return 0;
 }
 
@@ -150,17 +145,8 @@ struct task_struct *__switch_to(struct task_struct *from,
 	BUG_ON(current != from);
 	BUG_ON(cpu < 0 || cpu != get_current_cpu());
 
-	/*
-	 * Give the current cpu to the new worker. A remote request may have
-	 * changed PARKED to REMOTE_WAKE concurrently; either negative state is
-	 * unscheduled and may receive the cpu. If this consumes REMOTE_WAKE,
-	 * the worker services the still-published request after waking.
-	 */
-	do {
-		other_cpu = atomic_read(&to_info->running_cpu);
-		BUG_ON(other_cpu >= 0);
-	} while (atomic_cmpxchg(&to_info->running_cpu, other_cpu, cpu) !=
-		 other_cpu);
+	other_cpu = atomic_xchg(&to_info->running_cpu, cpu);
+	BUG_ON(other_cpu != WASM_CPU_PARKED);
 
 	// wake the other worker:
 	// pr_info("wake cpu=%i task=%p\n", cpu, to);
@@ -174,31 +160,11 @@ struct task_struct *__switch_to(struct task_struct *from,
 	if (wasm_get_thread_done())
 		wasm_kernel_halt_worker();
 
-	/*
-	 * This task no longer owns a logical CPU. Service after publishing the
-	 * parked state so a concurrent requester either sees its request here
-	 * or changes the waited-on value to REMOTE_WAKE below.
-	 */
-	wasm_service_remote_request(from);
-
 	// sleep this worker:
 	for (;;) {
 		cpu = atomic_read(&from_info->running_cpu);
 		if (cpu >= 0)
 			break;
-		if (cpu == WASM_CPU_REMOTE_WAKE) {
-			/*
-			 * Acknowledge before servicing. Clearing afterward could
-			 * erase the kick belonging to a newly-published request.
-			 */
-			if (atomic_cmpxchg(&from_info->running_cpu,
-					   WASM_CPU_REMOTE_WAKE,
-					   WASM_CPU_PARKED) ==
-			    WASM_CPU_REMOTE_WAKE)
-				wasm_service_remote_request(from);
-			continue;
-		}
-
 		BUG_ON(cpu != WASM_CPU_PARKED);
 		__builtin_wasm_memory_atomic_wait32(
 			&from_info->running_cpu.counter,
@@ -210,7 +176,6 @@ struct task_struct *__switch_to(struct task_struct *from,
 	set_current_cpu(cpu);
 	prev = get_current_task_on(cpu);
 	set_current_task(current);
-	wasm_service_remote_request(from);
 
 	// pr_info("woke up cpu=%i task=%p in switch\n", cpu, from);
 
@@ -238,15 +203,6 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 			break;
 		if (cpu == WASM_CPU_CANCELLED)
 			return;
-		if (cpu == WASM_CPU_REMOTE_WAKE) {
-			if (atomic_cmpxchg(&info->running_cpu,
-					   WASM_CPU_REMOTE_WAKE,
-					   WASM_CPU_PARKED) ==
-			    WASM_CPU_REMOTE_WAKE)
-				wasm_service_remote_request(task);
-			continue;
-		}
-
 		BUG_ON(cpu != WASM_CPU_PARKED);
 		ret = __builtin_wasm_memory_atomic_wait32(
 			&info->running_cpu.counter,
@@ -262,7 +218,6 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 
 	prev = get_current_task_on(raw_smp_processor_id());
 	set_current_task(task);
-	wasm_service_remote_request(task);
 
 	info->bootstrap = NULL;
 	kfree(args);
@@ -314,86 +269,6 @@ static void task_entry(void *arg)
 	wasm_kernel_halt_worker();
 }
 
-/*
- * A spawn's result comes from the new worker, which may not start until
- * another worker exits: Firefox queues workers past its per-site limit. The
- * spawning task therefore sleeps on a completion and gives up its cpu, so the
- * tasks that would free a worker can run. The new worker stores its result
- * and raises spawn_irq; the handler completes every wait that has a result.
- */
-static LIST_HEAD(spawn_waits);
-static DEFINE_SPINLOCK(spawn_waits_lock);
-static int spawn_irq = -1;
-
-static irqreturn_t spawn_interrupt(int irq, void *dev_id)
-{
-	struct wasm_spawn_wait *wait, *next;
-	unsigned long flags;
-
-	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_for_each_entry_safe(wait, next, &spawn_waits, node) {
-		if (!READ_ONCE(wait->status))
-			continue;
-		list_del_init(&wait->node);
-		complete(&wait->done);
-	}
-	spin_unlock_irqrestore(&spawn_waits_lock, flags);
-
-	return IRQ_HANDLED;
-}
-
-static int __init spawn_wait_init(void)
-{
-	int irq = wasm_alloc_irq();
-	int ret;
-
-	if (irq < 0)
-		return irq;
-	ret = request_irq(irq, spawn_interrupt, 0, "wasm-spawn", NULL);
-	if (ret) {
-		wasm_free_irq(irq);
-		return ret;
-	}
-	spawn_irq = irq;
-	return 0;
-}
-core_initcall(spawn_wait_init);
-
-int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
-			   size_t name_len, enum wasm_user_memory user_memory)
-{
-	struct wasm_spawn_wait wait = { .status = 0 };
-	unsigned long flags;
-	int ret;
-
-	if (WARN_ON_ONCE(spawn_irq < 0))
-		return -ENODEV;
-	wait.irq = spawn_irq;
-	init_completion(&wait.done);
-
-	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_add_tail(&wait.node, &spawn_waits);
-	spin_unlock_irqrestore(&spawn_waits_lock, flags);
-
-	ret = wasm_kernel_spawn_worker(fn, arg, name, name_len, user_memory,
-				       &wait);
-	if (!ret) {
-		/*
-		 * The new worker reads the parent's memory, so this cannot
-		 * be interrupted: a COPY source must stay stable until then.
-		 */
-		wait_for_completion(&wait.done);
-		ret = READ_ONCE(wait.status);
-		ret = ret == 1 ? 0 : ret;
-	}
-
-	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_del(&wait.node);
-	spin_unlock_irqrestore(&spawn_waits_lock, flags);
-
-	return ret;
-}
-
 int wasm_call_clone_fn(void *arg);
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
@@ -433,13 +308,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 * tables, so a fork's worker shares the parent's module as a thread's
 	 * does, and copy-on-write keeps the memory apart.
 	 */
-	if (args->fn == wasm_call_clone_fn) {
+	if (args->fn == wasm_call_clone_fn)
 		user_memory = WASM_USER_MEMORY_SHARE;
-		task_thread_info(p)->context_mm = p->mm;
-	}
 
 	ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args, name,
-				       name_len, user_memory, NULL);
+				       name_len, user_memory);
 	if (ret) {
 		kfree(bootstrap_args);
 		return ret;
