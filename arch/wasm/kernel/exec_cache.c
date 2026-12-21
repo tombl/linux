@@ -10,10 +10,13 @@
  * the image; compile_end() hands the Module to the page, which stores it
  * under the entry's handle, sets the entry's published word and raises
  * publish_irq. Only then is the entry READY, and concurrent execs of the
- * same file, which sleep on the entry until it is, take it. A hit runs the
- * page's Module in a successor worker, and holds the entry until that
- * successor has it. Once nothing holds an entry that the cache let go of,
- * the page drops its Module.
+ * same file, which sleep on the entry until it is, take it. The page also
+ * hands every worker the Modules it holds with the worker's thread, so a hit
+ * runs in place, like a compiled image, in a worker that holds its Module;
+ * only a worker that lacks it hands the hit to a successor, which the page
+ * sends the Module. A hit holds the entry until a worker has the Module.
+ * Once nothing holds an entry that the cache let go of, the page drops its
+ * Module.
  */
 
 #include <asm/exec_cache.h>
@@ -26,7 +29,6 @@
 #include <linux/moduleparam.h>
 #include <linux/proc_fs.h>
 #include <linux/refcount.h>
-#include <linux/sched/clock.h>
 #include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -51,10 +53,11 @@ static unsigned int idle_ms = 5 * 60 * 1000;
 module_param(idle_ms, uint, 0644);
 
 /*
- * Smaller images compile about as fast as a hit starts the successor it
- * needs, so they skip the cache: no stat and no waiting on another exec.
+ * A hit costs a stat and a hash before it skips reading and compiling, which
+ * pays off for all but the smallest images. Smaller ones skip the cache: no
+ * stat and no waiting on another exec.
  */
-#define MIN_SIZE SZ_256K
+#define MIN_SIZE SZ_4K
 
 /*
  * Smaller images enter the cache only when they run a second time, so that
@@ -71,15 +74,6 @@ module_param(idle_ms, uint, 0644);
  * this only bounds a publication the page never makes.
  */
 #define WAIT_TIMEOUT (10 * HZ)
-
-/*
- * An exec that could run in place takes a hit only if what the last exec in
- * place of the image cost, from lookup to instantiation, is more than a
- * successor costs to start, which a hit needs. One in this many such hits
- * compiles in place anyway, to time it again: the first compile of an image
- * can cost more than the ones after it, which an engine may cache.
- */
-#define IN_PLACE_SAMPLE_INTERVAL 8
 
 /*
  * The identity of an executable's contents: within one boot, two execs get
@@ -138,9 +132,6 @@ struct wasm_exec_entry {
 	/* Completed once the entry leaves RESERVED. */
 	struct completion done;
 	u32 size;
-	/* What an exec in place of the image last cost, in ns. */
-	u64 cost_ns;
-	u32 in_place_hits;
 	/* When an exec last took the image, in jiffies. */
 	unsigned long used;
 	struct wasm_exec_image image;
@@ -159,9 +150,6 @@ static u32 seen[SEEN_KEYS];
 static unsigned int seen_next;
 static u32 next_handle;
 static int publish_irq = -1;
-
-/* What a successor takes to start, averaged; 0 until one is timed. */
-static u64 successor_ns;
 
 static struct {
 	unsigned long hits, misses, waits, inserts, evictions;
@@ -273,14 +261,6 @@ static bool admit_locked(u32 hash, u64 size)
 	return false;
 }
 
-/* Whether an exec that could run in place should compile a READY image. */
-static bool prefer_compile_locked(struct wasm_exec_entry *e)
-{
-	bool sample = ++e->in_place_hits % IN_PLACE_SAMPLE_INTERVAL == 0;
-
-	return e->cost_ns <= successor_ns || sample;
-}
-
 /* Takes a READY entry out of the cache, onto gone. */
 static void remove_ready_locked(struct wasm_exec_entry *e,
 				struct list_head *gone)
@@ -302,7 +282,7 @@ static void evict_locked(struct list_head *gone)
 		if (entries <= READ_ONCE(max_entries) &&
 		    bytes <= READ_ONCE(max_bytes))
 			return;
-		/* Held by an exec whose successor has yet to take it. */
+		/* Held by an exec that has yet to hand its image on. */
 		if (refcount_read(&e->ref) > 1)
 			continue;
 		remove_ready_locked(e, gone);
@@ -386,18 +366,20 @@ static irqreturn_t publish_interrupt(int irq, void *dev_id)
 /*
  * Looks the executable up before the kernel reads it, and sets lookup's
  * role, which the caller ends with wasm_exec_cache_finish():
- * - HIT: the page holds the image. Give it to a successor with
- *   wasm_exec_cache_use(), which never runs in place.
+ * - HIT: the page holds the image. Make it this worker's next with
+ *   wasm_exec_cache_use(); it runs in place or in a successor, as a compiled
+ *   one would, but exec_prepare() asks for a successor where this worker
+ *   lacks it.
  * - COMPILE: compile the image, passing wasm_exec_cache_image() to
  *   compile_end(), and report the result with wasm_exec_cache_compiled().
- * - SAMPLE, UNCACHED: compile the image, uncached.
+ * - UNCACHED: compile the image, uncached.
  * Either way, read *filesize bytes: the size the key describes.
  *
  * An exec that finds another compiling the same image sleeps until the page
  * holds it, then takes it, or until the compile fails, then compiles it
  * uncached. A fatal signal ends the wait with -EINTR.
  */
-int wasm_exec_cache_lookup(struct file *file, loff_t *filesize, bool in_place,
+int wasm_exec_cache_lookup(struct file *file, loff_t *filesize,
 			   struct wasm_exec_lookup *lookup)
 {
 	unsigned long deadline = jiffies + WAIT_TIMEOUT;
@@ -406,7 +388,7 @@ int wasm_exec_cache_lookup(struct file *file, loff_t *filesize, bool in_place,
 	long left;
 	u32 hash;
 
-	*lookup = (struct wasm_exec_lookup){ .started = sched_clock() };
+	*lookup = (struct wasm_exec_lookup){};
 	if (publish_irq < 0 || !READ_ONCE(max_entries) || *filesize < MIN_SIZE)
 		return 0;
 	if (!get_key(file, &key))
@@ -429,15 +411,10 @@ again:
 	if (e && e->state == READY) {
 		get_entry(e);
 		lookup->entry = e;
-		if (in_place && prefer_compile_locked(e)) {
-			stats.misses++;
-			lookup->role = WASM_EXEC_SAMPLE;
-		} else {
-			stats.hits++;
-			lookup->role = WASM_EXEC_HIT;
-			e->used = jiffies;
-			list_move_tail(&e->list, &lru);
-		}
+		stats.hits++;
+		lookup->role = WASM_EXEC_HIT;
+		e->used = jiffies;
+		list_move_tail(&e->list, &lru);
 		spin_unlock_irq(&cache_lock);
 		goto out;
 	}
@@ -488,8 +465,8 @@ out:
 }
 
 /*
- * Makes a hit's image this worker's next, for a successor, with this exec's
- * RLIMIT_AS, as compile_end() applies it to an image it compiles.
+ * Makes a hit's image this worker's next, with this exec's RLIMIT_AS, as
+ * compile_end() applies it to an image it compiles.
  */
 int wasm_exec_cache_use(struct wasm_exec_lookup *lookup,
 			u32 maximum_memory_pages)
@@ -516,9 +493,6 @@ void wasm_exec_cache_compiled(struct wasm_exec_lookup *lookup, int ret)
 	if (lookup->role != WASM_EXEC_COMPILE)
 		return;
 	if (!ret) {
-		/* Until an exec in place times more, the compile alone. */
-		WRITE_ONCE(e->cost_ns,
-			   max_t(u64, sched_clock() - lookup->started, 1));
 		lookup->compiled = true;
 		return;
 	}
@@ -532,24 +506,6 @@ void wasm_exec_cache_compiled(struct wasm_exec_lookup *lookup, int ret)
 	lookup->role = WASM_EXEC_UNCACHED;
 	lookup->entry = NULL;
 	put_entry(e);
-}
-
-/* Records what this exec in place cost, from lookup to instantiation. */
-void wasm_exec_cache_note_in_place(struct wasm_exec_lookup *lookup)
-{
-	if (lookup->role == WASM_EXEC_SAMPLE ||
-	    (lookup->role == WASM_EXEC_COMPILE && lookup->compiled))
-		WRITE_ONCE(lookup->entry->cost_ns,
-			   max_t(u64, sched_clock() - lookup->started, 1));
-}
-
-/* Records what a successor took to start, in an average of the last few. */
-void wasm_exec_cache_note_successor(u64 ns)
-{
-	u64 previous = READ_ONCE(successor_ns);
-
-	WRITE_ONCE(successor_ns,
-		   max_t(u64, previous ? (previous * 7 + ns) / 8 : ns, 1));
 }
 
 void wasm_exec_cache_finish(struct wasm_exec_lookup *lookup)

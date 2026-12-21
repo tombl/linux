@@ -108,7 +108,8 @@ int wasm_import(user, compile_end)(u32 maximum_memory_pages,
 /*
  * Makes the page's image under handle, which the exec cache found, this
  * worker's image from the last successful compile_end, with these bounds.
- * Only a successor can run it.
+ * It runs in place in a worker that holds the image; exec_prepare() asks for
+ * a successor in one that does not.
  */
 void wasm_import(user, exec_cached)(u32 handle, u32 minimum_pages,
 				    u32 maximum_pages);
@@ -120,7 +121,8 @@ void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
  * memory of the image from the last successful compile_end in this worker
  * and instantiate it, while exec can still fail (-ENOMEM, or -ENOEXEC if
  * instantiation fails; compile_abort() drops it). Past the point of no
- * return, exec_instantiate() installs it, which cannot fail.
+ * return, exec_instantiate() installs it, which cannot fail. For a cached
+ * image this worker lacks, it returns WASM_EXEC_PREPARE_SUCCESSOR.
  *
  * For a worker that hosts a COPY clone's own snapshot, exec_prepare() only
  * checks that the image can reuse the snapshot's memory, or returns

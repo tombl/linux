@@ -15,7 +15,6 @@
 #include <linux/personality.h>
 #include <linux/ptrace.h>
 #include <linux/random.h>
-#include <linux/sched/clock.h>
 #include <linux/sched/signal.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -331,18 +330,12 @@ static int spawn_exec_successor(struct linux_binprm *bprm)
 {
 	char name[TASK_COMM_LEN + 16];
 	int name_len;
-	u64 started = sched_clock();
-	int ret;
 
 	name_len = scnprintf(name, sizeof(name), "%.*s (%d)", TASK_COMM_LEN - 1,
 			     kbasename(bprm->filename), task_pid_nr(current));
 
-	ret = wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
-				     WASM_USER_MEMORY_EXEC);
-	/* What an exec in place weighs a cache hit against. */
-	if (!ret)
-		wasm_exec_cache_note_successor(sched_clock() - started);
-	return ret;
+	return wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
+				      WASM_USER_MEMORY_EXEC);
 }
 
 /*
@@ -483,7 +476,6 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	int ret;
 	loff_t filesize;
 	bool compiling = false;
-	bool cached = false;
 	bool in_place = false;
 	bool keeps_creds;
 	const struct cred *old_cred = NULL;
@@ -501,14 +493,12 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	 * below are the ones the key describes.
 	 */
 	keeps_creds = exec_keeps_creds(bprm);
-	ret = wasm_exec_cache_lookup(bprm->file, &filesize,
-				     exec_in_place(keeps_creds), &cache);
+	ret = wasm_exec_cache_lookup(bprm->file, &filesize, &cache);
 	if (ret < 0)
 		return ret;
 	/* From here on, the host may hold an image to release. */
 	compiling = true;
 	if (cache.role == WASM_EXEC_HIT) {
-		cached = true;
 		ret = wasm_exec_cache_use(&cache, user_memory_limit_pages());
 		if (ret)
 			goto err;
@@ -560,12 +550,13 @@ compiled:
 	if (ret)
 		goto err;
 
-	/* The host hands a cached image only to a successor. */
-	in_place = !cached && exec_in_place(keeps_creds);
+	in_place = exec_in_place(keeps_creds);
 	if (in_place) {
 		/*
 		 * Instantiating runs the image's start function, while this
-		 * worker still hosts the parent's memory and exec can fail.
+		 * worker still hosts the parent's memory and exec can fail. The
+		 * host asks for a successor if it cannot run the image here,
+		 * including a cache hit whose Module this worker lacks.
 		 */
 		current_thread_info()->exec_preparing = true;
 		ret = wasm_user_exec_prepare();
@@ -624,8 +615,6 @@ compiled:
 		current_thread_info()->exec_preparing = false;
 		if (ret)
 			force_fatal_sig(SIGSEGV);
-		else
-			wasm_exec_cache_note_in_place(&cache);
 		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);
