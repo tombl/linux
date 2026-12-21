@@ -261,7 +261,7 @@ static_assert(offsetof(struct wasm_image_header, extents) == 36);
 static_assert(sizeof(struct wasm_image_header) <= BINPRM_BUF_SIZE);
 
 struct wasm_image {
-	u32 count;
+	u32 count, skip;
 	struct {
 		u32 vaddr, offset, size;
 	} extents[WASM_IMAGE_MAX_EXTENTS];
@@ -275,6 +275,7 @@ static int parse_wasm_image(struct linux_binprm *bprm, loff_t filesize,
 	u64 end, prev = 0;
 	u32 size = 0;
 
+	image->skip = 0;
 	image->count = 0;
 	if (h->id != 0 || h->name_len != sizeof(h->name) ||
 	    memcmp(h->name, WASM_IMAGE_NAME, sizeof(h->name)))
@@ -290,6 +291,8 @@ static int parse_wasm_image(struct linux_binprm *bprm, loff_t filesize,
 	if (le32_to_cpu(h->version) != 1 || !image->count ||
 	    image->count > WASM_IMAGE_MAX_EXTENTS || end > filesize)
 		return -ENOEXEC;
+
+	image->skip = end - 8;
 
 	for (u32 i = 0; i < image->count; i++) {
 		u32 vaddr = le32_to_cpu(h->extents[i].vaddr);
@@ -344,7 +347,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	struct wasm_image image;
 	size_t process_size;
 
-	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
+	if (memcmp(bprm->buf, "\0asm\1\0\0\0", 8))
 		return -ENOEXEC;
 
 	process_size = args_size(bprm);
@@ -364,14 +367,23 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (!chunk)
 		return -ENOMEM;
 
-	ret = wasm_user_compile_begin((u32)filesize);
+	ret = wasm_user_compile_begin((u32)filesize - image.skip);
 	if (ret)
 		goto err;
 	compiling = true;
+	if (image.skip) {
+		/* File-backed pages never need to pass through the compiler or
+		 * the module cache. Retain only the standard module header.
+		 */
+		ret = wasm_user_compile_write(bprm->buf, 0, 8);
+		if (ret)
+			goto err;
+		offset = 8 + image.skip;
+	}
 
 	while (offset < filesize) {
 		u32 size = min_t(loff_t, filesize - offset, chunk_size);
-		loff_t chunk_offset = offset;
+		loff_t chunk_offset = offset - image.skip;
 		ssize_t read = kernel_read(bprm->file, chunk, size, &offset);
 
 		if (read < 0) {
@@ -403,7 +415,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	}
 
 	/* No start function runs until the new mm is installed. */
-	ret = wasm_user_exec_prepare((unsigned long)page_address(bprm->mm->context.leaves));
+	ret = wasm_user_prepare_flat((unsigned long)page_address(bprm->mm->context.leaves));
 	if (ret)
 		goto err;
 

@@ -261,7 +261,7 @@ __attribute__((export_name("poll"))) void wasm_user_poll(void)
 	finish_trap();
 }
 
-__attribute__((export_name("user_pgd"))) unsigned long wasm_user_pgd(void)
+__attribute__((export_name("user_ptes"))) unsigned long wasm_user_ptes(void)
 {
 	return (unsigned long)page_address(current->mm->context.leaves);
 }
