@@ -6,6 +6,7 @@
 struct wasm_exec_args;
 
 typedef struct {
+	struct page *leaves;
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
 } mm_context_t;

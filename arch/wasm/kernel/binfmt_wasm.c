@@ -403,7 +403,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	}
 
 	/* No start function runs until the new mm is installed. */
-	ret = wasm_user_exec_prepare((unsigned long)bprm->mm->pgd);
+	ret = wasm_user_exec_prepare((unsigned long)page_address(bprm->mm->context.leaves));
 	if (ret)
 		goto err;
 

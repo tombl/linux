@@ -11,12 +11,38 @@ pgd_t swapper_pg_dir[PTRS_PER_PGD] = {
 
 pgd_t *pgd_alloc(struct mm_struct *mm)
 {
-	/* This is a 16-byte directory, not a whole 64 KiB table. */
-	return kmemdup(swapper_pg_dir, sizeof(swapper_pg_dir), GFP_KERNEL_ACCOUNT);
+	struct page *leaves;
+	pgd_t *pgd;
+	int i;
+
+	BUILD_BUG_ON(PTRS_PER_PGD != 4);
+	pgd = kmemdup(swapper_pg_dir, sizeof(swapper_pg_dir), GFP_KERNEL_ACCOUNT);
+	if (!pgd)
+		return NULL;
+	leaves = alloc_pages(GFP_KERNEL_ACCOUNT | __GFP_ZERO, 2);
+	if (!leaves)
+		goto fail;
+	split_page(leaves, 2);
+	for (i = 0; i < PTRS_PER_PGD; i++) {
+		if (!pagetable_pte_ctor(mm, page_ptdesc(leaves + i))) {
+			while (i)
+				pagetable_dtor(page_ptdesc(leaves + --i));
+			for (i = 0; i < PTRS_PER_PGD; i++)
+				__free_page(leaves + i);
+			goto fail;
+		}
+	}
+	mm->context.leaves = leaves;
+	return pgd;
+fail:
+	kfree(pgd);
+	return NULL;
 }
 
 void pgd_free(struct mm_struct *mm, pgd_t *pgd)
 {
+	for (int i = 0; i < PTRS_PER_PGD; i++)
+		pagetable_dtor_free(page_ptdesc(mm->context.leaves + i));
 	kfree(pgd);
 }
 

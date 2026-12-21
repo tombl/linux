@@ -263,7 +263,7 @@ __attribute__((export_name("poll"))) void wasm_user_poll(void)
 
 __attribute__((export_name("user_pgd"))) unsigned long wasm_user_pgd(void)
 {
-	return (unsigned long)current->mm->pgd;
+	return (unsigned long)page_address(current->mm->context.leaves);
 }
 
 __attribute__((export_name("fault"))) unsigned long
