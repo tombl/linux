@@ -12,6 +12,7 @@ struct wasm_user_tlb {
 };
 
 /* Bracket every interval in which a worker can hold a translated pointer. */
+unsigned long wasm_user_tlb(void);
 void wasm_enter_user(void);
 void wasm_leave_user(void);
 
