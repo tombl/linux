@@ -56,6 +56,18 @@ static inline void __raw_writel(u32 value, volatile void __iomem *addr)
 	// wasm_mmio_post_write(addr);
 }
 
+/* Devices address the same linear memory as the kernel. */
+#define ioremap ioremap
+static inline void __iomem *ioremap(phys_addr_t offset, size_t size)
+{
+	return (void __iomem *)(unsigned long)offset;
+}
+
+#define iounmap iounmap
+static inline void iounmap(volatile void __iomem *addr)
+{
+}
+
 #include <asm-generic/io.h>
 
 #endif

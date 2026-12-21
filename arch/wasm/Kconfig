@@ -1,11 +1,12 @@
 config WASM
 	def_bool y
-	select ARCH_HAS_SYSCALL_WRAPPER
 	select ARCH_HAS_MEMBLOCK_MATERIALIZE
-	select ARCH_WANTS_BUDDY_ALLOCATOR_BOTTOM_UP
+	select ARCH_HAS_PTE_SPECIAL
+	select ARCH_HAS_SYSCALL_WRAPPER
+	select ARCH_NO_KERNEL_VMAP
 	select ARCH_NO_PREEMPT
-	select ARCH_NOMMU_PER_MM_ADDRESS_SPACE
 	select ARCH_NO_SWAP
+	select ARCH_WANTS_BUDDY_ALLOCATOR_BOTTOM_UP
 	select BUG
 	select HAVE_EXIT_THREAD
 	select FLATMEM
@@ -19,6 +20,8 @@ config WASM
 	select GENERIC_SMP_IDLE_THREAD
 	select HOTPLUG_PARALLEL
 	select IRQ_DOMAIN
+	select MMU_GATHER_NO_RANGE
+	select MMU_GATHER_RCU_TABLE_FREE
 	select OF
 	select OF_EARLY_FLATTREE
 	select OF_IRQ
@@ -30,8 +33,11 @@ config CMDLINE
 	string "Kernel command string to append"
 	default ""
 
+config NO_IOPORT_MAP
+	def_bool y
+
 config MMU
-	def_bool n
+	def_bool y
 
 config EARLY_PRINTK
 	def_bool y
@@ -78,15 +84,5 @@ config CONSOLE_LOGLEVEL_QUIET
 
 config LD_IS_WASMLD
 	def_bool y
-
-config DEFAULT_MEM_START
-	hex
-	prompt "PAGE_OFFSET/PHYS_OFFSET" if !MMU
-	default 0x00000000
-	help
-	  This is the base address used for both PAGE_OFFSET and PHYS_OFFSET
-	  in noMMU configurations.
-
-	  If unsure, leave the default value here.
 
 source "arch/wasm/drivers/Kconfig"

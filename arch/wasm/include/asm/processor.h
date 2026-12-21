@@ -11,9 +11,6 @@ struct task_struct;
 
 void cpu_relax(void);
 
-/* The worker entry point of an exec successor, see process.c. */
-void wasm_exec_entry(void *task);
-
 #define current_text_addr() wasm_kernel_return_address(-1)
 
 static inline unsigned long thread_saved_pc(struct task_struct *tsk)
@@ -45,9 +42,11 @@ struct thread_struct {};
 
 #define task_pt_regs(task) ((struct pt_regs *)(task->stack + THREAD_SIZE) - 1)
 
-#define TASK_SIZE U32_MAX
-
-#define TASK_UNMAPPED_BASE 0
+/* Keep the last page unmapped so addresses cannot alias ERR_PTRs. */
+#define TASK_SIZE 0xffff0000UL
+#define TASK_UNMAPPED_BASE 0x40000000UL
+#define STACK_TOP TASK_SIZE
+#define STACK_TOP_MAX STACK_TOP
 
 #define KSTK_EIP(tsk) (0)
 #define KSTK_ESP(tsk) (0)

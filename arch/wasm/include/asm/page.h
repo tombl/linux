@@ -4,13 +4,12 @@
 #include <linux/pfn.h>
 #include <vdso/page.h>
 
-#define PAGE_OFFSET _AC(CONFIG_DEFAULT_MEM_START, UL)
-#define PHYS_OFFSET _AC(CONFIG_DEFAULT_MEM_START, UL)
+#define PAGE_OFFSET 0UL
+#define PHYS_OFFSET 0UL
 
 #define clear_page(pgaddr) memset((pgaddr), 0, PAGE_SIZE)
 #define copy_page(to, from) memcpy((to), (from), PAGE_SIZE)
 
-#define clear_user_page(pgaddr, vaddr, page) clear_page(pgaddr)
 #define copy_user_page(vto, vfrom, vaddr, topg) \
 	memcpy((vto), (vfrom), PAGE_SIZE)
 
@@ -30,12 +29,6 @@ typedef struct {
 
 typedef struct page *pgtable_t;
 
-/*
- * null implementations from asm-generic/pgtable-nopmd.h:
- * pmd_t - page middle directory entry
- * p4d_t - page 4 directory entry
- */
-
 #define pte_val(x) ((x).pte)
 #define pgd_val(x) ((x).pgd)
 #define pgprot_val(x) ((x).pgprot)
@@ -53,7 +46,6 @@ typedef struct page *pgtable_t;
 #define page_to_virt(page) __va(page_to_pfn(page) << PAGE_SHIFT)
 #define virt_addr_valid(kaddr) pfn_valid(__pa(kaddr) >> PAGE_SHIFT)
 
-struct page;
 void arch_alloc_page(struct page *page, int order);
 #define HAVE_ARCH_ALLOC_PAGE
 
