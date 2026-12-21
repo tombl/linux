@@ -44,11 +44,14 @@ EXPORT_SYMBOL(vm_get_page_prot);
  * The low word names the mm. The high word changes on each user entry, so
  * a CPU can return to the same mm without starving a concurrent flush.
  *
- * Each slot has one writer, the task running on that CPU. A worker gives
+ * Only the task on this CPU changes the owner or epoch. Invalidators
+ * can set the low bit to request a wakeup for this interval. A worker gives
  * up the slot before taking any lock or scheduling, including on faults.
  * User code polls on bounded work intervals and cannot block in atomic.wait.
  * No translated pointer lives across a kernel call. Kernel copies hold PTL.
  */
+#define WASM_TLB_WAITERS 1ULL
+
 struct wasm_translation {
 	atomic64_t owner;
 	u32 epoch;
@@ -93,8 +96,10 @@ void wasm_enter_user(void)
 void wasm_leave_user(void)
 {
 	struct wasm_translation *slot = &translation[raw_smp_processor_id()];
+	u64 owner = atomic64_xchg_release(&slot->owner, 0);
 
-	atomic64_set_release(&slot->owner, 0);
+	if (unlikely(owner & WASM_TLB_WAITERS))
+		__builtin_wasm_memory_atomic_notify((void *)&slot->owner.counter, INT_MAX);
 }
 
 void flush_tlb_mm(struct mm_struct *mm)
@@ -109,10 +114,23 @@ void flush_tlb_mm(struct mm_struct *mm)
 	for_each_online_cpu(cpu) {
 		struct wasm_translation *slot = &translation[cpu];
 		u64 owner = atomic64_read_acquire(&slot->owner);
+		u64 expected;
 
-		if ((u32)owner != (unsigned long)mm)
+		BUILD_BUG_ON(__alignof__(struct mm_struct) < 2);
+		if ((u32)(owner & ~WASM_TLB_WAITERS) != (unsigned long)mm)
 			continue;
-		while (atomic64_read_acquire(&slot->owner) == owner)
-			cpu_relax();
+		/*
+		 * Mark exactly this user interval. If another invalidator
+		 * got there first, share its wakeup. A change of owner or
+		 * epoch means this reader already dropped its translations.
+		 * wait64 checks the value again while joining the wait queue,
+		 * closing the race with a release just before the wait.
+		 */
+		expected = owner | WASM_TLB_WAITERS;
+		if (owner != expected)
+			atomic64_cmpxchg(&slot->owner, owner, expected);
+		while (atomic64_read_acquire(&slot->owner) == expected)
+			__builtin_wasm_memory_atomic_wait64(&slot->owner.counter,
+							  expected, -1);
 	}
 }
