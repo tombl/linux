@@ -231,6 +231,106 @@ static int map_wasm_image(u32 pages)
 	return 0;
 }
 
+/*
+ * Optional initial data stored in the executable as page-aligned extents, so
+ * exec maps it copy-on-write instead of the module copying it in. The packer
+ * (distro scripts/pack-wasm-data.mjs) also marks LLD's init-once start
+ * function done in that data. The table is a fixed-layout custom section that
+ * must be the module's first section, so all of it is in bprm->buf.
+ */
+#define WASM_IMAGE_NAME "lowland.image"
+#define WASM_IMAGE_MAX_EXTENTS 8
+
+struct wasm_image_extent {
+	__le32 vaddr, offset, size;
+};
+
+struct wasm_image_header {
+	u8 magic[8];
+	u8 id;
+	u8 size[5];		/* padded LEB128 */
+	u8 name_len;
+	char name[sizeof(WASM_IMAGE_NAME) - 1];
+	__le32 version;
+	__le32 count;
+	struct wasm_image_extent extents[WASM_IMAGE_MAX_EXTENTS];
+} __packed;
+static_assert(offsetof(struct wasm_image_header, extents) == 36);
+static_assert(sizeof(struct wasm_image_header) <= BINPRM_BUF_SIZE);
+
+struct wasm_image {
+	u32 count;
+	struct {
+		u32 vaddr, offset, size;
+	} extents[WASM_IMAGE_MAX_EXTENTS];
+};
+
+/* Returns 0 with image->count == 0 for modules without a table. */
+static int parse_wasm_image(struct linux_binprm *bprm, loff_t filesize,
+			    struct wasm_image *image)
+{
+	const struct wasm_image_header *h = (const void *)bprm->buf;
+	u64 end, prev = 0;
+	u32 size = 0;
+
+	image->count = 0;
+	if (h->id != 0 || h->name_len != sizeof(h->name) ||
+	    memcmp(h->name, WASM_IMAGE_NAME, sizeof(h->name)))
+		return 0;
+
+	for (int i = 0; i < 5; i++) {
+		if ((i < 4) != !!(h->size[i] & 0x80) || (i == 4 && h->size[i] > 15))
+			return -ENOEXEC;
+		size |= (u32)(h->size[i] & 0x7f) << (7 * i);
+	}
+	end = offsetof(struct wasm_image_header, name_len) + (u64)size;
+	image->count = le32_to_cpu(h->count);
+	if (le32_to_cpu(h->version) != 1 || !image->count ||
+	    image->count > WASM_IMAGE_MAX_EXTENTS || end > filesize)
+		return -ENOEXEC;
+
+	for (u32 i = 0; i < image->count; i++) {
+		u32 vaddr = le32_to_cpu(h->extents[i].vaddr);
+		u32 offset = le32_to_cpu(h->extents[i].offset);
+		u32 len = le32_to_cpu(h->extents[i].size);
+
+		if (!PAGE_ALIGNED(vaddr) || !PAGE_ALIGNED(offset) ||
+		    !PAGE_ALIGNED(len) || !len || !offset || vaddr < prev ||
+		    (u64)offset + len > end)
+			return -ENOEXEC;
+		prev = (u64)vaddr + len;
+		image->extents[i].vaddr = vaddr;
+		image->extents[i].offset = offset;
+		image->extents[i].size = len;
+	}
+	return 0;
+}
+
+/* Extents are sorted, so the last one bounds them all. */
+static bool wasm_image_fits(const struct wasm_image *image, u32 pages)
+{
+	if (!image->count)
+		return true;
+	return (u64)image->extents[image->count - 1].vaddr +
+	       image->extents[image->count - 1].size <=
+	       (u64)pages * WASM_PAGE_SIZE;
+}
+
+static int map_wasm_data(struct linux_binprm *bprm,
+			 const struct wasm_image *image)
+{
+	for (u32 i = 0; i < image->count; i++) {
+		unsigned long addr = vm_mmap(bprm->file, image->extents[i].vaddr,
+					     image->extents[i].size,
+					     PROT_READ | PROT_WRITE,
+					     MAP_FIXED | MAP_PRIVATE,
+					     image->extents[i].offset);
+		if (IS_ERR_VALUE(addr))
+			return addr;
+	}
+	return 0;
+}
+
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
 	loff_t offset = 0;
@@ -239,6 +339,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	loff_t filesize;
 	bool compiling = false;
 	u32 chunk_size, image_pages = 0;
+	struct wasm_image image;
 
 	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
 		return -ENOEXEC;
@@ -248,6 +349,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		return ret;
 	if (filesize > U32_MAX)
 		return -EFBIG;
+	ret = parse_wasm_image(bprm, filesize, &image);
+	if (ret)
+		return ret;
 
 	chunk_size = min_t(loff_t, filesize, WASM_EXEC_MAX_CHUNK_SIZE);
 	chunk = kmalloc(chunk_size, GFP_KERNEL);
@@ -286,6 +390,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		ret = -ENOMEM;
 		goto err;
 	}
+	if (!wasm_image_fits(&image, image_pages)) {
+		ret = -ENOEXEC;
+		goto err;
+	}
 
 	/* No start function runs until the new mm is installed. */
 	ret = wasm_user_exec_prepare((unsigned long)bprm->mm->pgd);
@@ -307,6 +415,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (ret)
 		goto err;
 	ret = map_wasm_image(image_pages);
+	if (ret)
+		goto err;
+	ret = map_wasm_data(bprm, &image);
 	if (ret)
 		goto err;
 	ret = create_wasm_args(bprm);
