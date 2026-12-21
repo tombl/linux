@@ -11,38 +11,12 @@ pgd_t swapper_pg_dir[PTRS_PER_PGD] = {
 
 pgd_t *pgd_alloc(struct mm_struct *mm)
 {
-	struct page *leaves;
-	pgd_t *pgd;
-	int i;
-
-	BUILD_BUG_ON(PTRS_PER_PGD != 4);
-	pgd = kmemdup(swapper_pg_dir, sizeof(swapper_pg_dir), GFP_KERNEL_ACCOUNT);
-	if (!pgd)
-		return NULL;
-	leaves = alloc_pages(GFP_KERNEL_ACCOUNT | __GFP_ZERO, 2);
-	if (!leaves)
-		goto fail;
-	split_page(leaves, 2);
-	for (i = 0; i < PTRS_PER_PGD; i++) {
-		if (!pagetable_pte_ctor(mm, page_ptdesc(leaves + i))) {
-			while (i)
-				pagetable_dtor(page_ptdesc(leaves + --i));
-			for (i = 0; i < PTRS_PER_PGD; i++)
-				__free_page(leaves + i);
-			goto fail;
-		}
-	}
-	mm->context.leaves = leaves;
-	return pgd;
-fail:
-	kfree(pgd);
-	return NULL;
+	/* This is a 16-byte directory, not a whole 64 KiB table. */
+	return kmemdup(swapper_pg_dir, sizeof(swapper_pg_dir), GFP_KERNEL_ACCOUNT);
 }
 
 void pgd_free(struct mm_struct *mm, pgd_t *pgd)
 {
-	for (int i = 0; i < PTRS_PER_PGD; i++)
-		pagetable_dtor_free(page_ptdesc(mm->context.leaves + i));
 	kfree(pgd);
 }
 
@@ -82,14 +56,36 @@ struct wasm_translation {
 
 static struct wasm_translation translation[NR_CPUS] __aligned(64);
 
+__attribute__((export_name("user_tlb"))) unsigned long wasm_user_tlb(void)
+{
+	return (unsigned long)current_thread_info()->translations;
+}
+
 void wasm_enter_user(void)
 {
 	struct wasm_translation *slot = &translation[raw_smp_processor_id()];
+	struct thread_info *ti = current_thread_info();
+	struct mm_struct *mm = current->mm;
+	struct wasm_user_tlb *tlb = ti->translations;
+	u64 generation;
 
-	atomic64_set(&slot->owner, ((u64)++slot->epoch << 32) |
-				  (unsigned long)current->mm);
-	/* Publish before reading any PTE, paired with flush_tlb_mm(). */
+	atomic64_set(&slot->owner, ((u64)++slot->epoch << 32) | (unsigned long)mm);
+	/* Before using a cached entry, either observe the new generation
+	 * or force an invalidator to wait for us to leave user mode.
+	 */
 	smp_mb();
+	generation = atomic64_read_acquire(&mm->context.tlb_generation);
+	if (likely(ti->translations_mm == mm &&
+		   ti->translations_generation == generation))
+		return;
+
+	/* The low half of a slot is the virtual page number. Only slot 0
+	 * can match a zero tag, so give it a tag belonging to slot 1.
+	 */
+	memset(tlb, 0, sizeof(*tlb));
+	tlb->slot[0].read = tlb->slot[0].write = 1;
+	ti->translations_mm = mm;
+	ti->translations_generation = generation;
 }
 
 void wasm_leave_user(void)
@@ -103,6 +99,9 @@ void flush_tlb_mm(struct mm_struct *mm)
 {
 	unsigned int cpu;
 
+	/* Publish the restrictive PTEs before a reader can see the new generation. */
+	smp_mb__before_atomic();
+	atomic64_inc(&mm->context.tlb_generation);
 	/* Revoke before looking for readers. Later entrants see the new PTE. */
 	smp_mb();
 	for_each_online_cpu(cpu) {

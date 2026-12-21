@@ -5,6 +5,7 @@
 
 int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
+	atomic64_set(&mm->context.tlb_generation, 0);
 	mm->context.exec_args = NULL;
 	return 0;
 }

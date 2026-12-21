@@ -25,6 +25,9 @@ struct thread_info {
 	int cpu; // this is for the kernel
 	atomic_t running_cpu; // negative means unscheduled
 	unsigned long tp_value;
+	struct wasm_user_tlb *translations;
+	struct mm_struct *translations_mm;
+	u64 translations_generation;
 	const struct kernel_siginfo *active_siginfo;
 	/* A signal handler escaped; rethrow on the way out of the syscall. */
 	unsigned int handler_escaped;

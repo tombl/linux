@@ -1,5 +1,6 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
@@ -345,6 +346,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	bool compiling = false;
 	u32 chunk_size, image_pages = 0;
 	struct wasm_image image;
+	struct thread_info *ti = current_thread_info();
 	size_t process_size;
 
 	if (memcmp(bprm->buf, "\0asm\1\0\0\0", 8))
@@ -414,8 +416,15 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		goto err;
 	}
 
+	if (!ti->translations) {
+		ti->translations = kmalloc(sizeof(*ti->translations), GFP_KERNEL_ACCOUNT);
+		if (!ti->translations) {
+			ret = -ENOMEM;
+			goto err;
+		}
+	}
 	/* No start function runs until the new mm is installed. */
-	ret = wasm_user_prepare_flat((unsigned long)page_address(bprm->mm->context.leaves));
+	ret = wasm_user_prepare_mmu((unsigned long)bprm->mm->pgd);
 	if (ret)
 		goto err;
 
@@ -450,7 +459,8 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	wasm_user_exec_instantiate();
 	/* Enter the new image on the way back to userspace. */
-	current_thread_info()->exec_restart = true;
+	ti->translations_mm = NULL;
+	ti->exec_restart = true;
 
 	return 0;
 err:

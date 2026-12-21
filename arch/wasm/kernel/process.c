@@ -72,12 +72,14 @@ static __always_inline void release_bootstrap(struct task_bootstrap_args *args)
 	__builtin_wasm_memory_atomic_notify(&args->state.counter, 1);
 }
 
-/* Undoes copy_thread() for a task that never ran: its fork failed. */
+/* Also undoes copy_thread() if the fork failed before the task ran. */
 void exit_thread(struct task_struct *tsk)
 {
 	struct thread_info *info = task_thread_info(tsk);
 	struct task_bootstrap_args *args = info->bootstrap;
 
+	kfree(info->translations);
+	info->translations = NULL;
 	if (!args)
 		return;
 	info->bootstrap = NULL;
@@ -106,6 +108,8 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	*dst = *src;
 	atomic_set(&task_thread_info(dst)->running_cpu, WASM_CPU_PARKED);
+	task_thread_info(dst)->translations = NULL;
+	task_thread_info(dst)->translations_mm = NULL;
 	task_thread_info(dst)->active_siginfo = NULL;
 	task_thread_info(dst)->handler_escaped = 0;
 	task_thread_info(dst)->bootstrap = NULL;
@@ -281,6 +285,7 @@ int wasm_call_clone_fn(void *arg);
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 {
 	struct pt_regs *childregs = task_pt_regs(p);
+	struct thread_info *ti = task_thread_info(p);
 	struct task_bootstrap_args *bootstrap_args;
 	enum wasm_user_memory user_memory = WASM_USER_MEMORY_NONE;
 	char name[TASK_COMM_LEN + 16] = { 0 };
@@ -315,12 +320,20 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 * tables, so a fork's worker shares the parent's module as a thread's
 	 * does, and copy-on-write keeps the memory apart.
 	 */
-	if (args->fn == wasm_call_clone_fn)
+	if (args->fn == wasm_call_clone_fn) {
 		user_memory = WASM_USER_MEMORY_SHARE;
+		ti->translations = kmalloc(sizeof(*ti->translations), GFP_KERNEL_ACCOUNT);
+		if (!ti->translations) {
+			kfree(bootstrap_args);
+			return -ENOMEM;
+		}
+	}
 
 	ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args, name,
 				       name_len, user_memory);
 	if (ret) {
+		kfree(ti->translations);
+		ti->translations = NULL;
 		kfree(bootstrap_args);
 		return ret;
 	}
