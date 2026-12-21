@@ -454,3 +454,67 @@ static int __init init_wasm_binfmt(void)
 	return 0;
 }
 core_initcall(init_wasm_binfmt);
+
+/*
+ * A Wasm instruction address is a typed table slot, not an offset into RAM.
+ * Snapshot a complete module from one RX mapping and publish a named function.
+ * Both an mmap'd file and code generated into an anonymous mapping follow the
+ * same path. Source pages can be unmapped after publication. Slots live until
+ * exec; existing Workers cannot synchronously acquire a new Module, so publish
+ * before creating threads.
+ */
+SYSCALL_DEFINE3(wasm_publish, const void __user *, base, size_t, len,
+		const char __user *, name)
+{
+	unsigned long addr = (unsigned long)base;
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	char symbol[256];
+	unsigned int offset, chunk_size;
+	int ret;
+	u8 *chunk;
+
+	if (!len || !access_ok(base, len))
+		return -EINVAL;
+	if (atomic_read(&mm->mm_users) != 1)
+		return -EBUSY;
+	ret = strncpy_from_user(symbol, name, sizeof(symbol));
+	if (ret < 0)
+		return ret;
+	if (!ret || ret >= sizeof(symbol))
+		return -EINVAL;
+
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, addr);
+	if (!vma || addr + len > vma->vm_end ||
+	    (vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)) != (VM_READ | VM_EXEC)) {
+		mmap_read_unlock(mm);
+		return -EACCES;
+	}
+	mmap_read_unlock(mm);
+
+	chunk_size = min_t(size_t, len, WASM_EXEC_MAX_CHUNK_SIZE);
+	chunk = kmalloc(chunk_size, GFP_KERNEL);
+	if (!chunk)
+		return -ENOMEM;
+	ret = wasm_user_compile_begin(len);
+	if (ret)
+		goto out;
+	for (offset = 0; offset < len;) {
+		unsigned int size = min(len - offset, chunk_size);
+
+		ret = -EFAULT;
+		if (copy_from_user(chunk, base + offset, size))
+			goto abort;
+		ret = wasm_user_compile_write(chunk, offset, size);
+		if (ret)
+			goto abort;
+		offset += size;
+	}
+	ret = wasm_user_publish(symbol, strlen(symbol));
+abort:
+	wasm_user_compile_abort();
+out:
+	kfree(chunk);
+	return ret;
+}

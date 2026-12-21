@@ -49,6 +49,7 @@ int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
 /* Returns the initial user image size in pages, or a negative errno. */
 int wasm_import(user, compile_end)(void);
 void wasm_import(user, compile_abort)(void);
+int wasm_import(user, publish)(const char *symbol, u32 len);
 /* Instantiate the transformed module without running its initializer. */
 int wasm_import(user, exec_prepare)(unsigned long pgd);
 void wasm_import(user, exec_instantiate)(void);
