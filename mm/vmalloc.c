@@ -806,6 +806,9 @@ struct page *vmalloc_to_page(const void *vmalloc_addr)
 	pmd_t *pmd;
 	pte_t *ptep, pte;
 
+	if (IS_ENABLED(CONFIG_ARCH_NO_KERNEL_VMAP))
+		return virt_to_page(vmalloc_addr);
+
 	/*
 	 * XXX we might need to change this if we add VIRTUAL_BUG_ON for
 	 * architectures that do not vmalloc module space
@@ -2037,6 +2040,9 @@ static struct vmap_area *alloc_vmap_area(unsigned long size,
 
 	if (unlikely(!size || offset_in_page(size) || !is_power_of_2(align)))
 		return ERR_PTR(-EINVAL);
+
+	if (IS_ENABLED(CONFIG_ARCH_NO_KERNEL_VMAP))
+		return ERR_PTR(-EOPNOTSUPP);
 
 	if (unlikely(!vmap_initialized))
 		return ERR_PTR(-EBUSY);
@@ -3438,6 +3444,11 @@ void vfree(const void *addr)
 	struct vm_struct *vm;
 	int i;
 
+	if (IS_ENABLED(CONFIG_ARCH_NO_KERNEL_VMAP)) {
+		kfree(addr);
+		return;
+	}
+
 	if (unlikely(in_interrupt())) {
 		vfree_atomic(addr);
 		return;
@@ -3997,6 +4008,22 @@ void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
 	if (WARN_ON_ONCE(!size))
 		return NULL;
 
+	/*
+	 * A userspace-only MMU leaves kernel pointers in the direct map.
+	 * Use page-aligned kmalloc storage for ordinary allocations, but
+	 * never promise a virtual alias, a different protection, a mapping
+	 * to userspace or an address in a caller-specified range.
+	 */
+	if (IS_ENABLED(CONFIG_ARCH_NO_KERNEL_VMAP)) {
+		if (start != VMALLOC_START || end != VMALLOC_END ||
+		    pgprot_val(prot) != pgprot_val(PAGE_KERNEL) ||
+		    (vm_flags & ~VM_ALLOW_HUGE_VMAP) || align > PAGE_SIZE ||
+		    size > KMALLOC_MAX_SIZE)
+			return NULL;
+		return kmalloc_node_noprof(PAGE_ALIGN(size),
+					   gfp_mask & ~__GFP_HIGHMEM, node);
+	}
+
 	if ((size >> PAGE_SHIFT) > totalram_pages()) {
 		warn_alloc(gfp_mask, NULL,
 			"vmalloc error: size %lu, exceeds total pages",
@@ -4304,6 +4331,13 @@ void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align
 	if (!size) {
 		vfree(p);
 		return NULL;
+	}
+
+	if (IS_ENABLED(CONFIG_ARCH_NO_KERNEL_VMAP)) {
+		if (align > PAGE_SIZE || size > KMALLOC_MAX_SIZE)
+			return NULL;
+		return krealloc_node_align_noprof(p, PAGE_ALIGN(size), PAGE_SIZE,
+						  flags & ~__GFP_HIGHMEM, nid);
 	}
 
 	if (p) {

@@ -1014,11 +1014,15 @@ config ARCH_SUPPORTS_PUD_PFNMAP
 config ARCH_MODULE_NEEDS_WEAK_PER_CPU
        bool
 
-#
-# UP and nommu archs use km based percpu allocator
-#
+config ARCH_NO_KERNEL_VMAP
+	bool
+	help
+	  Select when the MMU translates userspace addresses only. Kernel
+	  allocations must be physically contiguous and vmap cannot create
+	  virtual aliases of arbitrary pages.
+
 config NEED_PER_CPU_KM
-	depends on !SMP || !MMU
+	depends on !SMP || !MMU || ARCH_NO_KERNEL_VMAP
 	bool
 	default y
 
