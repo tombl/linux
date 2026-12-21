@@ -242,7 +242,7 @@ int wasm_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		 * clockevent between bounded waits so timers cannot remain
 		 * stalled for the duration of the remote access.
 		 */
-		wasm_timer_check();
+		wasm_timer_poll();
 	}
 
 	mutex_unlock(&slot->mutex);
