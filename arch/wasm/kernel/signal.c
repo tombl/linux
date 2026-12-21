@@ -1,3 +1,4 @@
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -66,6 +67,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	exit_to_user_mode();
 	local_irq_enable();
 
+	wasm_enter_user();
 	if (sa->sa_flags & SA_SIGINFO) {
 		const kernel_siginfo_t *previous = ti->active_siginfo;
 
@@ -79,6 +81,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 			(uintptr_t)sa->sa_handler, ksig->sig);
 	}
 
+	wasm_leave_user();
 	local_irq_disable();
 	enter_from_user_mode(regs);
 	local_irq_enable();
@@ -123,8 +126,12 @@ __attribute__((export_name("copy_siginfo"))) int
 wasm_copy_active_siginfo(siginfo_t __user *to)
 {
 	const kernel_siginfo_t *info = current_thread_info()->active_siginfo;
+	int ret;
 
-	return info ? copy_siginfo_to_user(to, info) : -EINVAL;
+	wasm_leave_user();
+	ret = info ? copy_siginfo_to_user(to, info) : -EINVAL;
+	wasm_enter_user();
+	return ret;
 }
 
 __attribute__((export_name("clear_siginfo"))) void

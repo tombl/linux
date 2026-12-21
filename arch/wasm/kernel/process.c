@@ -1,3 +1,4 @@
+#include <asm/user_mode.h>
 #include <asm/delay.h>
 #include <asm/globals.h>
 #include <asm/sysmem.h>
@@ -122,8 +123,14 @@ static void __noreturn run_user(void)
 {
 	void *sp = get_stack_pointer();
 
-	while (wasm_user_call())
+	for (;;) {
+		wasm_enter_user();
+		if (!wasm_user_call())
+			break;
+		/* exec entered the kernel and abandoned its user frames. */
 		set_stack_pointer(sp);
+	}
+	wasm_leave_user();
 
 	// if we're here, either the thread returned from its entrypoint without exiting,
 	// or its entrypoint threw an error (likely either an `unreachable` instruction being

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <asm/user_mode.h>
 #include <linux/entry-common.h>
 #include <linux/mm.h>
 #include <linux/rcupdate.h>
@@ -217,6 +218,7 @@ static noinline void user_trap(unsigned long addr, bool write, bool fault)
 {
 	struct pt_regs *regs = current_pt_regs();
 
+	wasm_leave_user();
 	local_irq_disable();
 	rcu_note_context_switch(false);
 	irqentry_enter_from_user_mode(regs);
@@ -245,6 +247,7 @@ static __always_inline void finish_trap(void)
 		ti->active_siginfo = NULL;
 		wasm_user_unwind();
 	}
+	wasm_enter_user();
 	if (unlikely(ti->handler_escaped)) {
 		ti->handler_escaped = 0;
 		wasm_finish_handler_escape();
@@ -268,6 +271,7 @@ wasm_fault(unsigned long addr, int write)
 {
 	for (;;) {
 		pte_t pte;
+		pmd_t pmd;
 
 		user_trap(addr, write, true);
 		finish_trap();
@@ -275,7 +279,8 @@ wasm_fault(unsigned long addr, int write)
 		/* A handler can change the mapping, or repair it and return. */
 		if (addr >= TASK_SIZE)
 			continue;
-		pte = ptep_get(pte_offset_kernel(pmd_off(current->mm, addr), addr));
+		pmd = pmdp_get(pmd_off(current->mm, addr));
+		pte = ptep_get(pte_offset_kernel(&pmd, addr));
 		if (usable(pte, write))
 			return (unsigned long)physical(pte, addr);
 	}

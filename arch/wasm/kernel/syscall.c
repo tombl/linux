@@ -1,3 +1,4 @@
+#include <asm/user_mode.h>
 #include <linux/entry-common.h>
 #include <linux/rcupdate.h>
 #include <linux/syscalls.h>
@@ -103,7 +104,9 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	struct thread_info *ti = current_thread_info();
 	long ret;
 
+	wasm_leave_user();
 	ret = wasm_do_syscall(nr, arg0, arg1, arg2, arg3, arg4, arg5);
+	wasm_enter_user();
 	if (unlikely(ti->handler_escaped)) {
 		ti->handler_escaped = 0;
 		wasm_finish_handler_escape();

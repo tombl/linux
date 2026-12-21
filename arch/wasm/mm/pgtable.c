@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <asm/user_mode.h>
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <asm/pgalloc.h>
@@ -36,8 +37,55 @@ pgprot_t vm_get_page_prot(vm_flags_t flags)
 }
 EXPORT_SYMBOL(vm_get_page_prot);
 
+/*
+ * A walk and the memory instruction it authorizes are separate Wasm
+ * instructions. Restricting a PTE cannot reclaim its frame until every
+ * CPU that could have seen the old value has left user mode at least once.
+ * The low word names the mm. The high word changes on each user entry, so
+ * a CPU can return to the same mm without starving a concurrent flush.
+ *
+ * Each slot has one writer, the task running on that CPU. A worker gives
+ * up the slot before taking any lock or scheduling, including on faults.
+ * User code polls on bounded work intervals and cannot block in atomic.wait.
+ * No translated pointer lives across a kernel call. Kernel copies hold PTL.
+ */
+struct wasm_translation {
+	atomic64_t owner;
+	u32 epoch;
+} __aligned(64);
+
+static struct wasm_translation translation[NR_CPUS] __aligned(64);
+
+void wasm_enter_user(void)
+{
+	struct wasm_translation *slot = &translation[raw_smp_processor_id()];
+
+	atomic64_set(&slot->owner, ((u64)++slot->epoch << 32) |
+				  (unsigned long)current->mm);
+	/* Publish before reading any PTE, paired with flush_tlb_mm(). */
+	smp_mb();
+}
+
+void wasm_leave_user(void)
+{
+	struct wasm_translation *slot = &translation[raw_smp_processor_id()];
+
+	atomic64_set_release(&slot->owner, 0);
+}
+
 void flush_tlb_mm(struct mm_struct *mm)
 {
-	/* Single CPU: a user translation never survives kernel entry. */
+	unsigned int cpu;
+
+	/* Revoke before looking for readers. Later entrants see the new PTE. */
 	smp_mb();
+	for_each_online_cpu(cpu) {
+		struct wasm_translation *slot = &translation[cpu];
+		u64 owner = atomic64_read_acquire(&slot->owner);
+
+		if ((u32)owner != (unsigned long)mm)
+			continue;
+		while (atomic64_read_acquire(&slot->owner) == owner)
+			cpu_relax();
+	}
 }
