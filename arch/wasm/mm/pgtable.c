@@ -56,7 +56,7 @@ struct wasm_translation {
 
 static struct wasm_translation translation[NR_CPUS] __aligned(64);
 
-__attribute__((export_name("user_tlb"))) unsigned long wasm_user_tlb(void)
+__attribute__((export_name("user_tlb_v2"))) unsigned long wasm_user_tlb(void)
 {
 	return (unsigned long)current_thread_info()->translations;
 }
@@ -79,11 +79,15 @@ void wasm_enter_user(void)
 		   ti->translations_generation == generation))
 		return;
 
-	/* The low half of a slot is the virtual page number. Only slot 0
-	 * can match a zero tag, so give it a tag belonging to slot 1.
+	/* A cleared primary tag names page zero. Only slot zero can
+	 * match that tag, so initialize it with the tag of slot one.
+	 * Packed victim entries use zero itself as the empty value.
 	 */
+	BUILD_BUG_ON(offsetof(struct wasm_user_tlb, victim) != 4096);
+	BUILD_BUG_ON(sizeof(*tlb) != 8192);
 	memset(tlb, 0, sizeof(*tlb));
-	tlb->slot[0].read = tlb->slot[0].write = 1;
+	tlb->primary[0].read_tag = PAGE_SIZE;
+	tlb->primary[0].write_tag = PAGE_SIZE;
 	ti->translations_mm = mm;
 	ti->translations_generation = generation;
 }
