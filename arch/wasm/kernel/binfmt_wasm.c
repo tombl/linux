@@ -107,18 +107,27 @@ static int walk_strings(char **vec, int count, unsigned long *p)
 	return 0;
 }
 
+static size_t args_size(struct linux_binprm *bprm)
+{
+	size_t count = size_add(bprm->argc, bprm->envc);
+	size_t vectors = array_size(size_add(count, 2), sizeof(char *));
+
+	return size_add(sizeof(struct wasm_process_args) + sizeof(bprm->mm->saved_auxv),
+			vectors);
+}
+
 /*
  * Lay out the blob for wasm_get_args, once setup_arg_pages() has placed the
  * strings on the new stack: argv[] and envp[] point at them there, like the
  * ELF stack's would.
  */
-static int create_wasm_args(struct linux_binprm *bprm)
+static int create_wasm_args(struct linux_binprm *bprm, size_t process_size)
 {
 	struct mm_struct *mm = current->mm;
 	unsigned long p = bprm->p;
 	unsigned long u_rand;
 	u8 random[WASM_AT_RANDOM_SIZE];
-	size_t pointer_size, data_size, process_size;
+	size_t data_size = process_size - sizeof(struct wasm_process_args);
 	size_t auxv_size = sizeof(mm->saved_auxv);
 	struct wasm_exec_args *exec;
 	struct wasm_process_args *args;
@@ -130,13 +139,6 @@ static int create_wasm_args(struct linux_binprm *bprm)
 	if (copy_to_user((void __user *)u_rand, random, sizeof(random)))
 		return -EFAULT;
 
-	pointer_size = size_add((size_t)bprm->argc, (size_t)bprm->envc);
-	pointer_size = array_size(size_add(pointer_size, 2), sizeof(char *));
-	data_size = size_add(pointer_size, auxv_size);
-	process_size = size_add(sizeof(struct wasm_process_args), data_size);
-	if (process_size > WASM_ARG_LIMIT)
-		return -E2BIG;
-
 	exec = kzalloc(struct_size(exec, process.data, data_size), GFP_KERNEL);
 	if (!exec)
 		return -ENOMEM;
@@ -147,7 +149,7 @@ static int create_wasm_args(struct linux_binprm *bprm)
 	args->len = data_size;
 	args->argv = (char **)args->data;
 	args->envp = args->argv + args->argc + 1;
-	auxv = (unsigned long *)(args->data + pointer_size);
+	auxv = (unsigned long *)(args->data + data_size - auxv_size);
 
 	mm->arg_start = p;
 	ret = walk_strings(args->argv, args->argc, &p);
@@ -340,10 +342,14 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	bool compiling = false;
 	u32 chunk_size, image_pages = 0;
 	struct wasm_image image;
+	size_t process_size;
 
 	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
 		return -ENOEXEC;
 
+	process_size = args_size(bprm);
+	if (process_size > WASM_ARG_LIMIT)
+		return -E2BIG;
 	ret = file_get_size(bprm->file, &filesize);
 	if (ret < 0)
 		return ret;
@@ -386,7 +392,8 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (ret < 0)
 		goto err;
 	image_pages = ret;
-	if (!image_pages || image_pages > STACK_TOP / WASM_PAGE_SIZE) {
+	if (!image_pages || image_pages > STACK_TOP / WASM_PAGE_SIZE ||
+	    image_pages > rlimit(RLIMIT_AS) / WASM_PAGE_SIZE) {
 		ret = -ENOMEM;
 		goto err;
 	}
@@ -420,7 +427,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	ret = map_wasm_data(bprm, &image);
 	if (ret)
 		goto err;
-	ret = create_wasm_args(bprm);
+	ret = create_wasm_args(bprm, process_size);
 	if (ret)
 		goto err;
 	current->mm->start_stack = bprm->p;
