@@ -1021,8 +1021,14 @@ config ARCH_NO_KERNEL_VMAP
 	  allocations must be physically contiguous and vmap cannot create
 	  virtual aliases of arbitrary pages.
 
+config KERNEL_VMAP
+	def_bool MMU && !ARCH_NO_KERNEL_VMAP
+	help
+	  The kernel can use vmap() and vm_map_ram() to map arbitrary pages
+	  into a contiguous virtual address range.
+
 config NEED_PER_CPU_KM
-	depends on !SMP || !MMU || ARCH_NO_KERNEL_VMAP
+	depends on !SMP || !KERNEL_VMAP
 	bool
 	default y
 

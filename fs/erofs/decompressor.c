@@ -129,7 +129,7 @@ static void *z_erofs_lz4_handle_overlap(const struct z_erofs_decompress_req *rq,
 			*maptype = 0;
 			return inpage;
 		}
-		if (IS_ENABLED(CONFIG_MMU)) {
+		if (IS_ENABLED(CONFIG_KERNEL_VMAP)) {
 			kunmap_local(inpage);
 			src = erofs_vm_map_ram(rq->in, rq->inpages);
 			if (!src)
@@ -137,7 +137,7 @@ static void *z_erofs_lz4_handle_overlap(const struct z_erofs_decompress_req *rq,
 			*maptype = 1;
 			return src;
 		}
-		/* without an MMU, copy to the per-CPU buffer below instead */
+		/* Without vm_map_ram(), copy to the per-CPU buffer below. */
 		may_inplace = false;
 	}
 	/*
@@ -291,15 +291,15 @@ static const char *z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq,
 		if (ret > 0) {
 			dst = page_address(*rq->out);
 			dst_maptype = 1;
-		} else if (IS_ENABLED(CONFIG_MMU)) {
+		} else if (IS_ENABLED(CONFIG_KERNEL_VMAP)) {
 			dst = erofs_vm_map_ram(rq->out, rq->outpages);
 			if (!dst)
 				return ERR_PTR(-ENOMEM);
 			dst_maptype = 2;
 		} else {
 			/*
-			 * Scattered pages can't be mapped contiguously without
-			 * an MMU, so decompress into a bounce buffer instead.
+			 * Without vm_map_ram(), decompress scattered pages
+			 * into a bounce buffer instead.
 			 */
 			dst = kmalloc(rq->pageofs_out + rq->outputsize,
 				      rq->gfp | __GFP_NOWARN);

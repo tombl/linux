@@ -388,8 +388,8 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 	bool locked;
 	struct page **pages;
 
-#ifndef CONFIG_MMU
-	/* vm_map_ram() is unavailable without an MMU, so parse one page directly. */
+#ifndef CONFIG_KERNEL_VMAP
+	/* Without vm_map_ram(), parse one page directly. */
 	bufsize = PAGE_SIZE;
 #endif
 	pages = fuse_readdir_alloc_buf(ap, &bufsize);
@@ -419,7 +419,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 		goto out;
 	}
 
-	if (!IS_ENABLED(CONFIG_MMU))
+	if (!IS_ENABLED(CONFIG_KERNEL_VMAP))
 		buf = kmap_local_page(pages[0]);
 	else
 		buf = vm_map_ram(pages, ap->num_folios, -1);
@@ -431,7 +431,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 		else
 			res = parse_dirfile(buf, res, file, ctx);
 
-		if (!IS_ENABLED(CONFIG_MMU))
+		if (!IS_ENABLED(CONFIG_KERNEL_VMAP))
 			kunmap_local(buf);
 		else
 			vm_unmap_ram(buf, ap->num_folios);

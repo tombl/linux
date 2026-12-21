@@ -80,9 +80,9 @@ static void *z_erofs_gbuf_vmap(struct z_erofs_gbuf *gbuf, struct page **pages,
 }
 
 /*
- * vmap() is unavailable without an MMU, so allocate physically contiguous
- * buffers instead.  alloc_pages_exact() splits them into order-0 pages, which
- * can be released one by one like the pages of a vmapped buffer.
+ * Without vmap(), allocate physically contiguous buffers.
+ * alloc_pages_exact() splits them into order-0 pages, which can be
+ * released one by one like the pages of a vmapped buffer.
  */
 static void *z_erofs_gbuf_alloc_contig(struct page **pages,
 				       unsigned int nrpages)
@@ -118,7 +118,7 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
 		if (!tmp_pages)
 			goto out;
 
-		if (IS_ENABLED(CONFIG_MMU))
+		if (IS_ENABLED(CONFIG_KERNEL_VMAP))
 			ptr = z_erofs_gbuf_vmap(gbuf, tmp_pages, nrpages);
 		else
 			ptr = z_erofs_gbuf_alloc_contig(tmp_pages, nrpages);
@@ -134,7 +134,7 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
 		gbuf->nrpages = nrpages;
 		spin_unlock(&gbuf->lock);
 		if (old_ptr) {
-			if (IS_ENABLED(CONFIG_MMU))
+			if (IS_ENABLED(CONFIG_KERNEL_VMAP))
 				vunmap(old_ptr);
 			else
 				free_pages_exact(old_ptr,
@@ -192,8 +192,8 @@ void z_erofs_gbuf_exit(void)
 		struct z_erofs_gbuf *gbuf = &z_erofs_gbufpool[i];
 
 		if (gbuf->ptr) {
-			/* !MMU buffers are freed along with their pages below */
-			if (IS_ENABLED(CONFIG_MMU))
+			/* Contiguous buffers are freed page by page below. */
+			if (IS_ENABLED(CONFIG_KERNEL_VMAP))
 				vunmap(gbuf->ptr);
 			gbuf->ptr = NULL;
 		}
