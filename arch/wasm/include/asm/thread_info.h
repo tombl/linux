@@ -35,17 +35,12 @@ struct thread_info {
 	const struct kernel_siginfo *active_siginfo;
 	/* A signal handler escaped; rethrow on the way out of the syscall. */
 	unsigned int handler_escaped;
-	/* A successful exec has to move the task to its successor worker. */
+	/* Unused: exec now always runs in place. Drop with syscall.c's check. */
 	bool exec_handoff;
 	/* Set from copy_thread() until the task's worker first runs it. */
 	struct task_bootstrap_args *bootstrap;
 	/* An exec replaced the user image in place; restart it on the way out. */
 	bool exec_restart;
-	/*
-	 * This worker hosts another process's user memory: the task is a
-	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
-	 */
-	bool borrowed_user_memory;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
 };
@@ -66,7 +61,6 @@ struct thread_info {
 		.active_siginfo = NULL,              \
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
-		.borrowed_user_memory = false,       \
 		.exec_preparing = false,             \
 	}
 

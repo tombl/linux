@@ -1,13 +1,13 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <asm/remote_vm.h>
-#include <asm/spawn.h>
+#include <asm/wasm_imports.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/cred.h>
-#include <linux/highmem.h>
 #include <linux/jiffies.h>
 #include <linux/mm.h>
+#include <linux/mman.h>
 #include <linux/overflow.h>
 #include <linux/personality.h>
 #include <linux/ptrace.h>
@@ -16,26 +16,24 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
+#include <linux/uaccess.h>
 
 /* Four pages amortize host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
 #define WASM_ARG_LIMIT SZ_256K
 #define WASM32_MAX_MEMORY_PAGES (1U << (32 - PAGE_SHIFT))
+#define WASM_PAGE_SIZE SZ_64K
 
 /*
  * binfmt_wasm hands userland its arguments through a flat blob rather than the
  * ELF stack, so nothing would otherwise supply an auxiliary vector. Unpatched
  * musl still walks for one immediately past envp[]'s NULL terminator, so we lay
- * a real auxv there (see copy_args). AT_RANDOM's 16 bytes live in the blob just
- * after the vector.
+ * a real auxv there (see create_wasm_args). As in ELF, the strings and the 16
+ * AT_RANDOM bytes live on the stack that setup_arg_pages() built.
  */
 #define WASM_AT_RANDOM_SIZE 16
 
-/*
- * The process_args member is the userspace ABI. Everything before it is
- * kernel-private exec state, and process_size is the exact byte range copied
- * to userspace.
- */
+/* The process member is the userspace ABI, copied out by wasm_get_args. */
 struct wasm_process_args {
 	int len, envc, argc;
 	char **argv, **envp;
@@ -44,17 +42,6 @@ struct wasm_process_args {
 
 struct wasm_exec_args {
 	size_t process_size;
-	size_t arg_start;
-	size_t arg_end;
-	size_t env_start;
-	size_t env_end;
-	size_t auxv;
-	size_t random;
-	size_t execfn;
-	int execfd;
-	unsigned int secureexec : 1;
-	unsigned int preserve_argv0 : 1;
-	unsigned int have_execfd : 1;
 	struct wasm_process_args process;
 };
 
@@ -66,7 +53,7 @@ static u32 user_memory_limit_pages(void)
 
 	/* WebAssembly memory limits are an intentional exec-time snapshot. */
 	return limit == RLIM_INFINITY ? WASM32_MAX_MEMORY_PAGES :
-				       limit / SZ_64K;
+				       limit / WASM_PAGE_SIZE;
 }
 
 static struct linux_binfmt wasm_format = {
@@ -85,136 +72,138 @@ static int file_get_size(struct file *f, loff_t *size)
 	return 0;
 }
 
-static size_t process_offset(struct wasm_exec_args *exec, const void *ptr)
-{
-	return (const char *)ptr - (const char *)&exec->process;
-}
+struct wasm_reader {
+	const u8 *pos, *end;
+};
 
-static int consume_string(char **cursor, const char *end)
+static int read_u8(struct wasm_reader *r, u8 *out)
 {
-	size_t available = end - *cursor;
-	size_t limit = min_t(size_t, available, MAX_ARG_STRLEN);
-	size_t len = strnlen(*cursor, limit);
-
-	if (len == limit)
-		return -EINVAL;
-	*cursor += len + 1;
+	if (r->pos >= r->end)
+		return -ENOEXEC;
+	*out = *r->pos++;
 	return 0;
 }
 
-static int copy_args(struct linux_binprm *bprm)
+static int read_u32(struct wasm_reader *r, u32 *out)
 {
-	const size_t argument_bytes = MAX_ARG_PAGES * PAGE_SIZE;
-	size_t strings_size;
-	size_t pointer_count;
-	size_t pointer_size;
-	size_t auxv_size = sizeof(bprm->mm->saved_auxv);
-	size_t data_size;
-	size_t process_size;
-	struct wasm_exec_args *exec;
-	struct wasm_process_args *args;
-	char *strings, *cursor, *end;
-	int stop = bprm->p >> PAGE_SHIFT;
-	int ret;
+	u32 value = 0;
 
-	if (bprm->p > argument_bytes)
-		return -E2BIG;
-	strings_size = argument_bytes - bprm->p;
+	for (int shift = 0; shift < 35; shift += 7) {
+		u8 byte;
 
-	pointer_count = size_add((size_t)bprm->argc, (size_t)bprm->envc);
-	pointer_count = size_add(pointer_count, 2);
-	pointer_size = array_size(pointer_count, sizeof(char *));
-	data_size = size_add(pointer_size, auxv_size);
-	data_size = size_add(data_size, WASM_AT_RANDOM_SIZE);
-	data_size = size_add(data_size, strings_size);
-	process_size = size_add(sizeof(struct wasm_process_args), data_size);
-	if (process_size == SIZE_MAX || process_size > WASM_ARG_LIMIT)
-		return -E2BIG;
-	if (bprm->exec < bprm->p ||
-	    bprm->exec - bprm->p >= strings_size)
-		return -E2BIG;
-
-	exec = kzalloc(struct_size(exec, process.data, data_size), GFP_KERNEL);
-	if (!exec)
-		return -ENOMEM;
-	args = &exec->process;
-
-	exec->process_size = process_size;
-	exec->auxv = process_offset(exec, args->data + pointer_size);
-	exec->random = exec->auxv + auxv_size;
-	exec->execfn = exec->random + WASM_AT_RANDOM_SIZE +
-		       bprm->exec - bprm->p;
-	exec->secureexec = bprm->secureexec;
-	exec->preserve_argv0 =
-		bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0;
-	exec->have_execfd = bprm->have_execfd;
-	exec->execfd = bprm->execfd;
-
-	args->argc = bprm->argc;
-	args->envc = bprm->envc;
-	args->len = data_size;
-	args->argv = (char **)args->data;
-	args->envp = args->argv + args->argc + 1;
-
-	strings = (char *)&exec->process + exec->random +
-		  WASM_AT_RANDOM_SIZE;
-	cursor = strings + strings_size;
-	for (int index = MAX_ARG_PAGES - 1; index >= stop; index--) {
-		unsigned int offset = index == stop ?
-					      bprm->p & ~PAGE_MASK :
-					      0;
-		size_t size = PAGE_SIZE - offset;
-		char *src = kmap_local_page(bprm->page[index]) + offset;
-
-		cursor -= size;
-		memcpy(cursor, src, size);
-		kunmap_local(src);
+		if (read_u8(r, &byte))
+			return -ENOEXEC;
+		if (shift == 28 && byte > 0x0f)
+			return -ENOEXEC;
+		value |= (u32)(byte & 0x7f) << shift;
+		if (!(byte & 0x80)) {
+			*out = value;
+			return 0;
+		}
 	}
-	if (WARN_ON_ONCE(cursor != strings)) {
-		ret = -EINVAL;
-		goto err;
-	}
-
-	get_random_bytes((char *)&exec->process + exec->random,
-			 WASM_AT_RANDOM_SIZE);
-
-	end = strings + strings_size;
-	exec->arg_start = process_offset(exec, cursor);
-	for (int i = 0; i < args->argc; i++) {
-		args->argv[i] = cursor;
-		ret = consume_string(&cursor, end);
-		if (ret)
-			goto err;
-	}
-	args->argv[args->argc] = NULL;
-	exec->arg_end = process_offset(exec, cursor);
-
-	exec->env_start = process_offset(exec, cursor);
-	for (int i = 0; i < args->envc; i++) {
-		args->envp[i] = cursor;
-		ret = consume_string(&cursor, end);
-		if (ret)
-			goto err;
-	}
-	args->envp[args->envc] = NULL;
-	exec->env_end = process_offset(exec, cursor);
-
-	if (exec->execfn >= exec->process_size) {
-		ret = -EINVAL;
-		goto err;
-	}
-
-	bprm->mm->context.exec_args = exec;
-	return 0;
-
-err:
-	kfree(exec);
-	return ret;
+	return -ENOEXEC;
 }
 
-static void create_wasm_auxv(unsigned long *auxv,
-			     struct wasm_exec_args *exec,
-			     unsigned long user_base)
+static int read_name(struct wasm_reader *r, const u8 **name, u32 *len)
+{
+	if (read_u32(r, len) || *len > r->end - r->pos)
+		return -ENOEXEC;
+	*name = r->pos;
+	r->pos += *len;
+	return 0;
+}
+
+static int read_limits(struct wasm_reader *r, u8 *flags, u32 *min)
+{
+	u32 max;
+
+	if (read_u8(r, flags) || (*flags & ~3) || read_u32(r, min))
+		return -ENOEXEC;
+	if ((*flags & 1) && read_u32(r, &max))
+		return -ENOEXEC;
+	return 0;
+}
+
+static bool name_is(const u8 *name, u32 len, const char *expected)
+{
+	return len == strlen(expected) && !memcmp(name, expected, len);
+}
+
+/*
+ * Find the minimum size, in pages, of the env.memory import, which is the
+ * module's initial image: data, globals and its shadow stack. The import
+ * section precedes everything but types, so it is in the first chunk.
+ */
+static int wasm_image_pages(const u8 *module, size_t size, u32 *pages)
+{
+	struct wasm_reader r = { module + 8, module + size };
+
+	while (r.pos < r.end) {
+		struct wasm_reader section;
+		u32 count, len;
+		u8 id;
+
+		if (read_u8(&r, &id) || read_u32(&r, &len) ||
+		    len > r.end - r.pos)
+			return -ENOEXEC;
+		section = (struct wasm_reader){ r.pos, r.pos + len };
+		r.pos += len;
+		if (id == 0 || id == 1)
+			continue;
+		if (id != 2)
+			break;
+
+		if (read_u32(&section, &count))
+			return -ENOEXEC;
+		while (count--) {
+			const u8 *module_name, *field;
+			u32 module_len, field_len, index, min;
+			u8 kind, byte, flags;
+
+			if (read_name(&section, &module_name, &module_len) ||
+			    read_name(&section, &field, &field_len) ||
+			    read_u8(&section, &kind))
+				return -ENOEXEC;
+			switch (kind) {
+			case 0: /* function */
+				if (read_u32(&section, &index))
+					return -ENOEXEC;
+				break;
+			case 1: /* table */
+				if (read_u8(&section, &byte) ||
+				    read_limits(&section, &flags, &min))
+					return -ENOEXEC;
+				break;
+			case 2: /* memory */
+				if (read_limits(&section, &flags, &min))
+					return -ENOEXEC;
+				if (name_is(module_name, module_len, "env") &&
+				    name_is(field, field_len, "memory")) {
+					*pages = min;
+					return 0;
+				}
+				break;
+			case 3: /* global */
+				if (read_u8(&section, &byte) ||
+				    read_u8(&section, &byte))
+					return -ENOEXEC;
+				break;
+			case 4: /* tag */
+				if (read_u8(&section, &byte) ||
+				    read_u32(&section, &index))
+					return -ENOEXEC;
+				break;
+			default:
+				return -ENOEXEC;
+			}
+		}
+		break;
+	}
+	return -ENOEXEC;
+}
+
+static void create_wasm_auxv(unsigned long *auxv, struct linux_binprm *bprm,
+			     unsigned long u_rand)
 {
 	const struct cred *cred = current_cred();
 	unsigned long flags = 0;
@@ -229,40 +218,96 @@ static void create_wasm_auxv(unsigned long *auxv,
 	NEW_AUX_ENT(AT_HWCAP, 0);
 	NEW_AUX_ENT(AT_PAGESZ, PAGE_SIZE);
 	NEW_AUX_ENT(AT_CLKTCK, CLOCKS_PER_SEC);
-	if (exec->preserve_argv0)
+	if (bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0)
 		flags |= AT_FLAGS_PRESERVE_ARGV0;
 	NEW_AUX_ENT(AT_FLAGS, flags);
 	NEW_AUX_ENT(AT_UID, from_kuid_munged(cred->user_ns, cred->uid));
 	NEW_AUX_ENT(AT_EUID, from_kuid_munged(cred->user_ns, cred->euid));
 	NEW_AUX_ENT(AT_GID, from_kgid_munged(cred->user_ns, cred->gid));
 	NEW_AUX_ENT(AT_EGID, from_kgid_munged(cred->user_ns, cred->egid));
-	NEW_AUX_ENT(AT_SECURE, exec->secureexec);
-	NEW_AUX_ENT(AT_RANDOM, user_base + exec->random);
-	NEW_AUX_ENT(AT_EXECFN, user_base + exec->execfn);
-	if (exec->have_execfd)
-		NEW_AUX_ENT(AT_EXECFD, exec->execfd);
+	NEW_AUX_ENT(AT_SECURE, bprm->secureexec);
+	NEW_AUX_ENT(AT_RANDOM, u_rand);
+	NEW_AUX_ENT(AT_EXECFN, bprm->exec);
+	if (bprm->have_execfd)
+		NEW_AUX_ENT(AT_EXECFD, bprm->execfd);
 	NEW_AUX_ENT(AT_NULL, 0);
 #undef NEW_AUX_ENT
 }
 
-static void relocate_args(struct wasm_exec_args *exec,
-			  struct wasm_process_args *args,
-			  unsigned long user_base)
+static int walk_strings(char **vec, int count, unsigned long *p)
 {
-	struct wasm_process_args *template = &exec->process;
-	char **argv = (void *)args + process_offset(exec, template->argv);
-	char **envp = (void *)args + process_offset(exec, template->envp);
+	for (int i = 0; i < count; i++) {
+		size_t len = strnlen_user((void __user *)*p, MAX_ARG_STRLEN);
 
-	for (int i = 0; i < template->argc; i++)
-		argv[i] = (char *)(user_base +
-				   process_offset(exec, template->argv[i]));
-	for (int i = 0; i < template->envc; i++)
-		envp[i] = (char *)(user_base +
-				   process_offset(exec, template->envp[i]));
-	args->argv = (char **)(user_base +
-			       process_offset(exec, template->argv));
-	args->envp = (char **)(user_base +
-			       process_offset(exec, template->envp));
+		if (!len || len > MAX_ARG_STRLEN)
+			return -EINVAL;
+		vec[i] = (char *)*p;
+		*p += len;
+	}
+	vec[count] = NULL;
+	return 0;
+}
+
+/*
+ * Lay out the blob for wasm_get_args, once setup_arg_pages() has placed the
+ * strings on the new stack: argv[] and envp[] point at them there, like the
+ * ELF stack's would.
+ */
+static int create_wasm_args(struct linux_binprm *bprm)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long p = bprm->p;
+	unsigned long u_rand;
+	u8 random[WASM_AT_RANDOM_SIZE];
+	size_t pointer_size, data_size, process_size;
+	size_t auxv_size = sizeof(mm->saved_auxv);
+	struct wasm_exec_args *exec;
+	struct wasm_process_args *args;
+	unsigned long *auxv;
+	int ret;
+
+	u_rand = (p - WASM_AT_RANDOM_SIZE) & ~15UL;
+	get_random_bytes(random, sizeof(random));
+	if (copy_to_user((void __user *)u_rand, random, sizeof(random)))
+		return -EFAULT;
+
+	pointer_size = size_add((size_t)bprm->argc, (size_t)bprm->envc);
+	pointer_size = array_size(size_add(pointer_size, 2), sizeof(char *));
+	data_size = size_add(pointer_size, auxv_size);
+	process_size = size_add(sizeof(struct wasm_process_args), data_size);
+	if (process_size > WASM_ARG_LIMIT)
+		return -E2BIG;
+
+	exec = kzalloc(struct_size(exec, process.data, data_size), GFP_KERNEL);
+	if (!exec)
+		return -ENOMEM;
+	args = &exec->process;
+	exec->process_size = process_size;
+	args->argc = bprm->argc;
+	args->envc = bprm->envc;
+	args->len = data_size;
+	args->argv = (char **)args->data;
+	args->envp = args->argv + args->argc + 1;
+	auxv = (unsigned long *)(args->data + pointer_size);
+
+	mm->arg_start = p;
+	ret = walk_strings(args->argv, args->argc, &p);
+	if (ret)
+		goto err;
+	mm->arg_end = mm->env_start = p;
+	ret = walk_strings(args->envp, args->envc, &p);
+	if (ret)
+		goto err;
+	mm->env_end = p;
+
+	create_wasm_auxv(auxv, bprm, u_rand);
+	memcpy(mm->saved_auxv, auxv, auxv_size);
+
+	kfree(xchg(&mm->context.exec_args, exec));
+	return 0;
+err:
+	kfree(exec);
+	return ret;
 }
 
 SYSCALL_DEFINE2(wasm_get_args, void __user *, buf, size_t, len)
@@ -270,7 +315,6 @@ SYSCALL_DEFINE2(wasm_get_args, void __user *, buf, size_t, len)
 	struct mm_struct *mm = current->mm;
 	struct wasm_exec_args *exec;
 	struct wasm_process_args *args;
-	unsigned long *auxv;
 	unsigned long user_base = (unsigned long)buf;
 	int ret;
 
@@ -281,72 +325,54 @@ SYSCALL_DEFINE2(wasm_get_args, void __user *, buf, size_t, len)
 		ret = -E2BIG;
 		goto restore;
 	}
-	if (!access_ok(buf, exec->process_size)) {
-		ret = -EFAULT;
-		goto restore;
-	}
 
 	args = kmemdup(&exec->process, exec->process_size, GFP_KERNEL);
 	if (!args) {
 		ret = -ENOMEM;
 		goto restore;
 	}
-	auxv = (void *)args + exec->auxv;
-	create_wasm_auxv(auxv, exec, user_base);
-	relocate_args(exec, args, user_base);
+	args->argv = (char **)(user_base + offsetof(struct wasm_process_args,
+						    data));
+	args->envp = args->argv + args->argc + 1;
 	if (copy_to_user(buf, args, exec->process_size)) {
+		kfree(args);
 		ret = -EFAULT;
-		goto free_args;
+		goto restore;
 	}
-
-	spin_lock(&mm->arg_lock);
-	memcpy(mm->saved_auxv, auxv, sizeof(mm->saved_auxv));
-	mm->arg_start = user_base + exec->arg_start;
-	mm->arg_end = user_base + exec->arg_end;
-	mm->env_start = user_base + exec->env_start;
-	mm->env_end = user_base + exec->env_end;
-	spin_unlock(&mm->arg_lock);
 
 	kfree(args);
 	kfree(exec);
 	return 0;
 
-free_args:
-	kfree(args);
 restore:
 	WRITE_ONCE(mm->context.exec_args, exec);
 	return ret;
 }
 
 /*
- * Spawn the worker that will run the compiled image, while exec can still
- * fail: the successor allocates the image's memory, so -ENOMEM reaches the
- * caller. See wasm_exec_entry().
+ * Map the module's initial memory at address 0, where its linker placed it.
+ * The module fills in its data segments on first entry, in this mm.
  */
-static int spawn_exec_successor(struct linux_binprm *bprm)
+static int map_wasm_image(u32 pages)
 {
-	char name[TASK_COMM_LEN + 16];
-	int name_len;
+	unsigned long size = (unsigned long)pages * WASM_PAGE_SIZE;
+	unsigned long addr;
+	struct mm_struct *mm = current->mm;
 
-	name_len = scnprintf(name, sizeof(name), "%.*s (%d)", TASK_COMM_LEN - 1,
-			     kbasename(bprm->filename), task_pid_nr(current));
+	if (!pages || pages > STACK_TOP / WASM_PAGE_SIZE)
+		return -ENOMEM;
 
-	return wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
-				      WASM_USER_MEMORY_EXEC);
-}
+	/* Never replace the argument stack: fail if they would overlap. */
+	addr = vm_mmap(NULL, 0, size, PROT_READ | PROT_WRITE,
+		       MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, 0);
+	if (IS_ERR_VALUE(addr))
+		return addr;
 
-/*
- * A CLONE_VM child, such as a vfork, runs on its parent's user memory, so its
- * worker has no memory of its own to release by ending. Run the new image in
- * the same worker instead of paying for a successor. Once the child has
- * exec'd, the worker owns its memory and later execs hand off as usual. If
- * the parent has already gone, the child is the last user, and handing off
- * releases the memory.
- */
-static bool exec_in_place(void)
-{
-	return current_thread_info()->borrowed_user_memory &&
-	       atomic_read(&current->mm->mm_users) > 1;
+	mm->start_code = mm->end_code = 0;
+	mm->start_data = 0;
+	mm->end_data = size;
+	mm->start_brk = mm->brk = PAGE_ALIGN(size);
+	return 0;
 }
 
 static int load_wasm_binary(struct linux_binprm *bprm)
@@ -356,8 +382,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	int ret;
 	loff_t filesize;
 	bool compiling = false;
-	bool in_place = false;
-	u32 chunk_size;
+	u32 chunk_size, image_pages = 0;
 
 	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
 		return -ENOEXEC;
@@ -391,6 +416,11 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 			ret = -EIO;
 			goto err;
 		}
+		if (!chunk_offset) {
+			ret = wasm_image_pages(chunk, read, &image_pages);
+			if (ret)
+				goto err;
+		}
 		ret = wasm_user_compile_write(chunk, (u32)chunk_offset,
 					      (u32)read);
 		if (ret)
@@ -404,68 +434,56 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	kfree(chunk);
 	chunk = NULL;
 
-	/* Fail on bad arguments before allocating the image's memory. */
-	ret = copy_args(bprm);
-	if (ret)
-		goto err;
-
-	in_place = exec_in_place();
-	if (in_place) {
-		/*
-		 * Instantiating runs the image's start function, while this
-		 * worker still hosts the parent's memory and exec can fail.
-		 */
-		current_thread_info()->exec_preparing = true;
-		ret = wasm_user_exec_prepare();
-		current_thread_info()->exec_preparing = false;
-	} else
-		ret = spawn_exec_successor(bprm);
-	if (ret)
-		goto err;
-
 	ret = begin_new_exec(bprm);
 	if (ret)
 		goto err;
 	// point of no return starts here
 
-	/*
-	 * This worker keeps the old image until it leaves or instantiates the
-	 * new one; until then, nothing can service remote access to the new mm.
-	 */
+	/* Nothing services remote access until the new image is installed. */
 	WRITE_ONCE(current_thread_info()->context_mm, NULL);
-	/* Either way, the task now owns the memory of its image. */
-	current_thread_info()->borrowed_user_memory = false;
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
+
+	ret = setup_arg_pages(bprm, STACK_TOP, EXSTACK_DISABLE_X);
+	if (ret)
+		goto err;
+	ret = map_wasm_image(image_pages);
+	if (ret)
+		goto err;
+	ret = create_wasm_args(bprm);
+	if (ret)
+		goto err;
+	current->mm->start_stack = bprm->p;
 
 	set_binfmt(&wasm_format);
 
 	finalize_exec(bprm);
 
-	if (in_place) {
-		wasm_user_exec_instantiate();
-		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
-		/* Serve remote access queued while there was no context. */
-		wasm_service_remote_request(current);
-		/* Enter the new image on the way back to userspace. */
-		current_thread_info()->exec_restart = true;
-	} else {
-		/* Hand the task to the successor on the way back to userspace. */
-		current_thread_info()->exec_handoff = true;
-	}
+	/*
+	 * Every exec replaces the image in this worker. The image's memory is
+	 * the mm, so instantiating it allocates nothing, and its start function
+	 * runs on first entry, in the new mm. A failure here is past the point
+	 * of no return, like a failed mapping in ELF.
+	 */
+	current_thread_info()->exec_preparing = true;
+	ret = wasm_user_exec_prepare();
+	current_thread_info()->exec_preparing = false;
+	if (ret)
+		goto err;
+	compiling = false;
+
+	wasm_user_exec_instantiate();
+	WRITE_ONCE(current_thread_info()->context_mm, current->mm);
+	/* Serve remote access queued while there was no context. */
+	wasm_service_remote_request(current);
+	/* Enter the new image on the way back to userspace. */
+	current_thread_info()->exec_restart = true;
 
 	return 0;
 err:
-	/* This also frees the in-place memory or ends the successor. */
 	if (compiling)
 		wasm_user_compile_abort();
-	/*
-	 * Dropping the memory of a failed image need not release it, as
-	 * ending a worker does, so fail in place at most once per worker.
-	 */
-	if (in_place)
-		current_thread_info()->borrowed_user_memory = false;
 	kfree(chunk);
 	return ret;
 }

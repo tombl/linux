@@ -113,7 +113,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->exec_handoff = false;
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
-	task_thread_info(dst)->borrowed_user_memory = false;
 	task_thread_info(dst)->exec_preparing = false;
 	return 0;
 }
@@ -279,8 +278,15 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	// callback returns when the kernel thread execs a process
 	fn_ret = fn(fn_arg);
 
-	if (current_thread_info()->exec_handoff)
-		wasm_user_exec_handoff();
+	/*
+	 * A kernel thread that exec'd, such as init, enters its image here.
+	 * The image was installed in place, see load_wasm_binary().
+	 */
+	if (info->exec_restart) {
+		info->exec_restart = false;
+		syscall_exit_to_user_mode(task_pt_regs(task));
+		task_pt_regs(task)->user_mode = 1;
+	}
 
 	run_user();
 }
@@ -306,49 +312,6 @@ static void task_entry(void *arg)
 	/* The fork failed: leave without touching the task's stack again. */
 	release_bootstrap(args);
 	wasm_kernel_halt_worker();
-}
-
-/*
- * Exec runs the new image in a successor worker: each worker hosts one user
- * memory for its whole life, and ending the worker is the only way to release
- * that memory in every browser. The successor is spawned while exec can still
- * fail, and waits outside the kernel. Once the exec has succeeded, the old
- * worker hands over the task, still running on its logical CPU, and leaves
- * without touching the kernel stack again. The successor then completes the
- * return to userspace in the new image.
- *
- * The exception is a CLONE_VM child, whose worker hosts its parent's memory
- * until it execs: that exec runs in place, see load_wasm_binary(), and the
- * worker then hosts the child's own memory for the rest of its life.
- */
-static void noinline_for_stack exec_entry_inner(struct task_struct *task)
-{
-	struct thread_info *info = task_thread_info(task);
-	struct pt_regs *regs = task_pt_regs(task);
-	int cpu = atomic_read(&info->running_cpu);
-
-	BUG_ON(cpu < 0 || cpu >= nr_cpu_ids || cpu != info->cpu);
-	set_current_cpu(cpu);
-	set_current_task(task);
-
-	info->exec_handoff = false;
-	/* A signal handler that called execve was abandoned with the old image. */
-	info->active_siginfo = NULL;
-	/* Remote access can reach the new image through this worker now. */
-	WRITE_ONCE(info->context_mm, task->mm);
-	wasm_service_remote_request(task);
-
-	syscall_exit_to_user_mode(regs);
-	regs->user_mode = 1;
-	run_user();
-}
-
-void wasm_exec_entry(void *arg)
-{
-	struct task_struct *task = arg;
-
-	set_stack_pointer(task_pt_regs(task) - 1);
-	exec_entry_inner(task);
 }
 
 /*
@@ -465,34 +428,18 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 	name_len = snprintf(name, ARRAY_SIZE(name), "%s (%d)", p->comm, p->pid);
 
-	if (args->fn == wasm_call_clone_fn)
-		user_memory = args->flags & CLONE_VM ?
-			WASM_USER_MEMORY_SHARE : WASM_USER_MEMORY_COPY;
-	if (user_memory != WASM_USER_MEMORY_NONE)
+	/*
+	 * Every user image lives in the machine's RAM behind the task's page
+	 * tables, so a fork's worker shares the parent's module as a thread's
+	 * does, and copy-on-write keeps the memory apart.
+	 */
+	if (args->fn == wasm_call_clone_fn) {
+		user_memory = WASM_USER_MEMORY_SHARE;
 		task_thread_info(p)->context_mm = p->mm;
-	/*
-	 * A thread's exec ends the other threads, which leaves this worker the
-	 * only user of the memory; another process sharing it lives on.
-	 */
-	if (user_memory == WASM_USER_MEMORY_SHARE &&
-	    !(args->flags & CLONE_THREAD))
-		task_thread_info(p)->borrowed_user_memory = true;
-
-	/*
-	 * A copy must not race a foreign write, such as a ptrace poke, into the
-	 * memory being snapshotted. Holding the mm's remote-access mutex keeps
-	 * any request from being published until the copy is complete.
-	 */
-	if (user_memory == WASM_USER_MEMORY_COPY) {
-		mutex_lock(&current->mm->context.remote.mutex);
-		ret = wasm_spawn_worker_wait(&task_entry, bootstrap_args, name,
-					     name_len, user_memory);
-		mutex_unlock(&current->mm->context.remote.mutex);
-	} else {
-		ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args,
-					       name, name_len, user_memory,
-					       NULL);
 	}
+
+	ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args, name,
+				       name_len, user_memory, NULL);
 	if (ret) {
 		kfree(bootstrap_args);
 		return ret;
