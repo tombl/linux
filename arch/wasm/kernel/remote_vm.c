@@ -2,6 +2,7 @@
 
 #include <asm/irq.h>
 #include <asm/remote_vm.h>
+#include <asm/timer.h>
 #include <asm/thread_info.h>
 #include <asm/wasm_imports.h>
 #include <linux/mm.h>
