@@ -339,6 +339,25 @@ error:
 	return rc;
 }
 
+/*
+ * Waits for the device's callbacks in flight to finish, so that later ones
+ * see what the caller changed, such as virtio_break_device(). Without this,
+ * virtio_synchronize_cbs() falls back to synchronize_rcu(), which takes
+ * several ticks: at HZ=100 it added 30 to 50 ms to every device's shutdown.
+ */
+static void vw_synchronize_cbs(struct virtio_device *vdev)
+{
+	struct virtio_wasm_device *vw_dev = to_virtio_wasm_device(vdev);
+	struct virtqueue *vq;
+
+	synchronize_irq(vw_dev->config_irq);
+	list_for_each_entry(vq, &vdev->vqs, list) {
+		struct virtio_wasm_vq *vw_vq = vq->priv;
+
+		synchronize_irq(vw_vq->irq);
+	}
+}
+
 static u64 vw_get_features(struct virtio_device *vdev)
 {
 	struct virtio_wasm_device *vw_dev = to_virtio_wasm_device(vdev);
@@ -378,6 +397,7 @@ static const struct virtio_config_ops virtio_wasm_config_ops = {
 	.bus_name = vw_bus_name,
 	.set_vq_affinity = vw_set_vq_affinity,
 	.get_vq_affinity = vw_get_vq_affinity,
+	.synchronize_cbs = vw_synchronize_cbs,
 };
 
 static void virtio_wasm_release_dev(struct device *_d)
