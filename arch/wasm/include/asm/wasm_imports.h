@@ -38,8 +38,18 @@ void wasm_import(kernel, boot_console_close)(void);
 
 void *wasm_import(kernel, return_address)(int level);
 
-/* Unix time in nanoseconds, monotonically advancing during the host session. */
-unsigned long long wasm_import(kernel, get_now_nsec)(void);
+/*
+ * Unix time in whole microseconds, monotonically advancing during the host
+ * session. A double rather than an i64: JavaScript receives an i64 as a BigInt,
+ * and creating one is a sizeable part of the cost of each clock read. A double
+ * holds every whole microsecond exactly until the year 2255.
+ */
+double wasm_import(kernel, get_now_usec)(void);
+
+static inline unsigned long long wasm_kernel_get_now_nsec(void)
+{
+	return (unsigned long long)wasm_kernel_get_now_usec() * 1000;
+}
 
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 

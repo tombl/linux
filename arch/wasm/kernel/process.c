@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/task.h>
+#include <linux/wait_bit.h>
 
 /*
  * A new task's worker may start long after copy_thread(), and copy_process()
@@ -42,6 +43,8 @@ struct task_bootstrap_args {
 	int (*fn)(void *);
 	void *fn_arg;
 	atomic_t state;
+	/* Holds a reference while it counts in spawner's spawns_pending. */
+	struct task_struct *spawner;
 	/* On bootstrap_orphans while CANCELLED. */
 	struct list_head orphan;
 };
@@ -75,7 +78,49 @@ static __always_inline void release_bootstrap(struct task_bootstrap_args *args)
 	__builtin_wasm_memory_atomic_notify(&args->state.counter, 1);
 }
 
-/* Undoes copy_thread() for a task that never ran: its fork failed. */
+/*
+ * A worker sends the worker it spawns its first message over a MessagePort
+ * that reaches the new worker through the page. If the sending worker closes
+ * before that message is delivered, Firefox drops it, though the port carries
+ * its queued messages with it, and the new task never runs. A task's worker
+ * closes when the task exits or hands itself to an exec successor, so wait
+ * then until every worker it spawned without waiting has run its task.
+ *
+ * A COPY clone or exec successor reports to a spawn wait before its spawner
+ * goes on, so only workers spawned with no wait count. One that a browser's
+ * worker limit holds back may need some worker to exit, possibly this one, so
+ * the wait is bounded.
+ */
+#define SPAWN_START_TIMEOUT (30 * HZ)
+
+void wasm_wait_for_spawns(void)
+{
+	atomic_t *pending = &current_thread_info()->spawns_pending;
+
+	if (!wait_var_event_timeout(pending, !atomic_read_acquire(pending),
+				    SPAWN_START_TIMEOUT))
+		pr_warn("%s (%d): closing its worker with %d spawned tasks yet to run\n",
+			current->comm, task_pid_nr(current),
+			atomic_read(pending));
+}
+
+/*
+ * Stops counting a spawned task in its spawner's spawns_pending, once it runs
+ * or once its fork fails. See wasm_wait_for_spawns().
+ */
+static void spawn_settled(struct task_struct *spawner)
+{
+	atomic_t *pending = &task_thread_info(spawner)->spawns_pending;
+
+	if (atomic_dec_and_test(pending))
+		wake_up_var(pending);
+	put_task_struct(spawner);
+}
+
+/*
+ * Undoes copy_thread() for a task that never ran: its fork failed. A task
+ * that exits calls this on itself, and its worker closes after.
+ */
 void exit_thread(struct task_struct *tsk)
 {
 	struct thread_info *info = task_thread_info(tsk);
@@ -85,9 +130,17 @@ void exit_thread(struct task_struct *tsk)
 		put_cred(info->image_cred);
 		info->image_cred = NULL;
 	}
+	if (tsk == current)
+		wasm_wait_for_spawns();
 	if (!args)
 		return;
 	info->bootstrap = NULL;
+
+	/* The task never runs, so the spawner stops waiting for it now. */
+	if (args->spawner) {
+		spawn_settled(args->spawner);
+		args->spawner = NULL;
+	}
 
 	if (atomic_cmpxchg(&args->state, BOOTSTRAP_PENDING,
 			   BOOTSTRAP_CANCELLED) == BOOTSTRAP_PENDING) {
@@ -123,6 +176,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->copied_user_memory = false;
 	task_thread_info(dst)->image_cred = NULL;
 	task_thread_info(dst)->exec_preparing = false;
+	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
 	return 0;
 }
 
@@ -239,7 +293,7 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	int fn_ret;
 	void *fn_arg = args->fn_arg;
 	struct thread_info *info = task_thread_info(task);
-	struct task_struct *prev;
+	struct task_struct *prev, *spawner;
 	int cpu, ret;
 
 	// early_printk("                       waiting cpu=%i task=%p in entry\n",
@@ -278,6 +332,8 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	set_current_task(task);
 	wasm_service_remote_request(task);
 
+	/* Only exit_thread() clears it, for a task that never gets a cpu. */
+	spawner = args->spawner;
 	info->bootstrap = NULL;
 	kfree(args);
 
@@ -287,13 +343,18 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 
 	schedule_tail(prev);
 
+	if (spawner)
+		spawn_settled(spawner);
+
 	BUG_ON(!fn);
 
 	// callback returns when the kernel thread execs a process
 	fn_ret = fn(fn_arg);
 
-	if (current_thread_info()->exec_handoff)
+	if (current_thread_info()->exec_handoff) {
+		wasm_wait_for_spawns();
 		wasm_user_exec_handoff();
+	}
 
 	run_user();
 }
@@ -506,11 +567,16 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 					     name_len, user_memory);
 		mutex_unlock(&current->mm->context.remote.mutex);
 	} else {
+		/* Counted until the task runs or its fork fails. */
+		bootstrap_args->spawner = get_task_struct(current);
+		atomic_inc(&current_thread_info()->spawns_pending);
 		ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args,
 					       name, name_len, user_memory,
 					       NULL);
 	}
 	if (ret) {
+		if (bootstrap_args->spawner)
+			spawn_settled(bootstrap_args->spawner);
 		kfree(bootstrap_args);
 		return ret;
 	}
