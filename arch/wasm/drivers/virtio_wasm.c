@@ -281,6 +281,8 @@ static struct virtqueue *vw_setup_vq(struct virtio_device *vdev, unsigned index,
 	rc = request_irq(vw_vq->irq, vring_interrupt, 0, vw_vq->irq_name, vq);
 	if (rc)
 		goto del_vring;
+	/* a cpu running user code may not take an irq for seconds */
+	wasm_irq_prefer_idle_cpu(vw_vq->irq);
 
 	wasm_kernel_run_on_main(_enable, vq);
 
