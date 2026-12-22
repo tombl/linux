@@ -1,5 +1,6 @@
 #include <asm/globals.h>
 #include <asm/smp.h>
+#include <asm/timer.h>
 #include <asm/timex.h>
 #include <linux/cpu.h>
 #include <linux/bitops.h>
@@ -9,6 +10,7 @@
 #include <linux/irqchip.h>
 #include <linux/irqdomain.h>
 #include <linux/processor.h>
+#include <linux/ptrace.h>
 #include <linux/sched.h>
 
 /*
@@ -25,13 +27,7 @@ static_assert(NR_IRQS % 64 == 0 && NR_IRQS / 64 <= 64);
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
 
-/*
- * The clockevent deadline of each cpu, in host nanoseconds, or 0 when none is
- * armed. TIMER_DUE is a hint that the deadline is due or close, see
- * wasm_timer_check().
- */
-#define TIMER_DUE	BIT_ULL(63)
-static DEFINE_PER_CPU(atomic64_t, timer_deadline_ns);
+DEFINE_PER_CPU(atomic64_t, timer_deadline_ns);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
@@ -138,27 +134,6 @@ void wasm_timer_poll(void)
 	local_irq_restore(flags);
 }
 
-/*
- * A running task never enters arch_cpu_idle, so the per-cpu deadline armed by
- * the clockevent's set_next_event would only be noticed once the cpu next goes
- * idle. That starves timers for a busy task: setitimer()/alarm() and per-process
- * posix timers program an hrtimer whose expiry raises SIGALRM, but with nothing
- * polling the deadline the hrtimer never fires while the task keeps running (or
- * spins in a tight syscall loop), so the signal is never delivered.
- *
- * So every entry to the kernel from user mode polls the deadline. Reading the
- * host clock is a large part of the cost of a cheap syscall, though, so only a
- * deadline marked TIMER_DUE is polled: the timer thread marks each one shortly
- * before it expires. Cooperative-only: a task that never re-enters the kernel
- * still cannot be preempted.
- */
-void wasm_timer_check(void)
-{
-	/* wasm has no asynchronous interrupts, so this task stays on this cpu */
-	if (atomic64_read(raw_cpu_ptr(&timer_deadline_ns)) & TIMER_DUE)
-		wasm_timer_poll();
-}
-
 static void noinline_for_stack timer_thread_loop(void)
 {
 	/* no cpu: a fresh instance would otherwise claim cpu 0 */
@@ -236,9 +211,9 @@ void cpu_relax(void)
 
 static void run_irq(irq_hw_number_t hwirq)
 {
-	static struct pt_regs dummy;
 	unsigned long flags;
-	struct pt_regs *old_regs = set_irq_regs((struct pt_regs *)&dummy);
+	/* the tick asks these whether it interrupted user code */
+	struct pt_regs *old_regs = set_irq_regs(current_pt_regs());
 
 	/* interrupt handlers need to run with interrupts disabled */
 	local_irq_save(flags);
