@@ -244,6 +244,20 @@ config TMPFS_QUOTA
 
 	  If unsure, say N.
 
+config RAMFS_XATTR
+	bool "Ramfs extended attributes"
+	default n
+	help
+	  Extended attributes are name:value pairs associated with inodes by
+	  the kernel or by users (see the attr(5) manual page for details).
+
+	  This enables support for the trusted.*, security.* and user.*
+	  namespaces on ramfs, and on rootfs, devtmpfs and tmpfs when they
+	  are backed by ramfs.  Like the file data itself, the attributes
+	  live only in memory and are lost when the filesystem is unmounted.
+
+	  If unsure, say N.
+
 config ARCH_SUPPORTS_HUGETLBFS
 	def_bool n
 
