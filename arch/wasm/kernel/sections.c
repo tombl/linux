@@ -45,22 +45,29 @@ struct section {
 	u64 size;
 };
 
-struct section_mapping {
-	void *start, *end, *mapped;
-};
+struct wasm_percpu_section wasm_percpu_sections[WASM_PERCPU_NR_SECTIONS];
 
-static struct section_mapping percpu_sections[5];
-
-void *__percpu_section_remap(const void __percpu *addr)
+void *__percpu_section_remap_slow(const void __percpu *addr)
 {
-	for (int i = 0; i < ARRAY_SIZE(percpu_sections); i++) {
-		struct section_mapping *map = &percpu_sections[i];
+	for (int i = 0; i < ARRAY_SIZE(wasm_percpu_sections); i++) {
+		struct wasm_percpu_section *map = &wasm_percpu_sections[i];
 
 		if (map->start <= addr && addr < map->end)
 			return map->mapped + (addr - map->start);
 	}
 
 	return (void *)addr;
+}
+
+/* Copy a per-cpu section to *here and record where its variables went. */
+static void __init map_percpu_section(int i, const struct section *sec,
+				      void **here)
+{
+	memcpy(*here, sec->start, sec->size);
+	wasm_percpu_sections[i].start = sec->start;
+	wasm_percpu_sections[i].end = sec->end;
+	wasm_percpu_sections[i].mapped = *here;
+	*here += sec->size;
 }
 
 void __init init_sections(unsigned long node)
@@ -136,32 +143,9 @@ void __init init_sections(unsigned long node)
 
 	here = __per_cpu_start;
 
-	memcpy(here, percpu_first.start, percpu_first.size);
-	percpu_sections[0].start = percpu_first.start;
-	percpu_sections[0].end = percpu_first.end;
-	percpu_sections[0].mapped = here;
-	here += percpu_first.size;
-
-	memcpy(here, percpu_page_aligned.start, percpu_page_aligned.size);
-	percpu_sections[1].start = percpu_page_aligned.start;
-	percpu_sections[1].end = percpu_page_aligned.end;
-	percpu_sections[1].mapped = here;
-	here += percpu_page_aligned.size;
-
-	memcpy(here, percpu_read_mostly.start, percpu_read_mostly.size);
-	percpu_sections[2].start = percpu_read_mostly.start;
-	percpu_sections[2].end = percpu_read_mostly.end;
-	percpu_sections[2].mapped = here;
-	here += percpu_read_mostly.size;
-
-	memcpy(here, percpu.start, percpu.size);
-	percpu_sections[3].start = percpu.start;
-	percpu_sections[3].end = percpu.end;
-	percpu_sections[3].mapped = here;
-	here += percpu.size;
-
-	memcpy(here, percpu_shared_aligned.start, percpu_shared_aligned.size);
-	percpu_sections[4].start = percpu_shared_aligned.start;
-	percpu_sections[4].end = percpu_shared_aligned.end;
-	percpu_sections[4].mapped = here;
+	map_percpu_section(WASM_PERCPU_FIRST, &percpu_first, &here);
+	map_percpu_section(WASM_PERCPU_PAGE_ALIGNED, &percpu_page_aligned, &here);
+	map_percpu_section(WASM_PERCPU_READ_MOSTLY, &percpu_read_mostly, &here);
+	map_percpu_section(WASM_PERCPU_DATA, &percpu, &here);
+	map_percpu_section(WASM_PERCPU_SHARED_ALIGNED, &percpu_shared_aligned, &here);
 }
