@@ -20,6 +20,7 @@ struct pending_irqs {
 	atomic64_t summary;
 	atomic64_t words[NR_IRQS / 64];
 };
+static_assert(NR_IRQS % 64 == 0 && NR_IRQS / 64 <= 64);
 
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
@@ -418,6 +419,9 @@ int wasm_alloc_irq(void)
 }
 void wasm_free_irq(int irq)
 {
-	WARN(!test_and_clear_bit(irq, irqalloc),
+	struct irq_data *data = irq_get_irq_data(irq);
+
+	/* irqalloc is indexed by hwirq, which needn't match the linux irq */
+	WARN(!data || !test_and_clear_bit(irqd_to_hwirq(data), irqalloc),
 	     "irq %d not allocated. double free?\n", irq);
 }
