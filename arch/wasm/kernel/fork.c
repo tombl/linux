@@ -19,6 +19,22 @@ int wasm_call_clone_fn(void *arg)
 }
 
 /*
+ * mm_release() calls this once an exiting or exec'ing task has run its last
+ * user code and dealt with its robust futexes, but before it wakes whoever
+ * waits for the task to finish with @mm: pthread_join(), through
+ * clear_child_tid, or a vfork parent. task->mm still names @mm then, and a
+ * waiter on another cpu can clone before that changes. All the task may still
+ * write to the memory is the zero that wakes pthread_join().
+ */
+void wasm_deactivate_mm(struct task_struct *tsk, struct mm_struct *mm)
+{
+	/* Pairs with smp_rmb() in wasm_mm_shared(). */
+	smp_store_release(&task_thread_info(tsk)->released_mm, mm);
+	/* Whoever sees the wakeup must see this too. */
+	smp_wmb();
+}
+
+/*
  * Whether a task other than current runs in @mm. mm_users alone cannot tell:
  * it also counts short-lived references, such as the one a /proc reader
  * takes, which run no code in the memory. Only a task already in @mm can add
@@ -36,6 +52,8 @@ static bool wasm_mm_shared(struct mm_struct *mm)
 	for_each_process_thread(group, task) {
 		struct mm_struct *task_mm = READ_ONCE(task->mm);
 
+		if (READ_ONCE(task_thread_info(task)->released_mm) == task_mm)
+			task_mm = NULL;
 		if (task != current && task_mm == mm) {
 			shared = true;
 			break;
