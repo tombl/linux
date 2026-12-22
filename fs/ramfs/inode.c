@@ -186,6 +186,49 @@ out:
 	return finish_open_simple(file, error);
 }
 
+static int ramfs_whiteout(struct mnt_idmap *idmap,
+			  struct inode *old_dir, struct dentry *old_dentry)
+{
+	struct dentry *whiteout;
+	int error;
+
+	whiteout = d_alloc(old_dentry->d_parent, &old_dentry->d_name);
+	if (!whiteout)
+		return -ENOMEM;
+	error = ramfs_mknod(idmap, old_dir, whiteout,
+			    S_IFCHR | WHITEOUT_MODE, WHITEOUT_DEV);
+	dput(whiteout);
+	return error;
+}
+
+static int ramfs_rename2(struct mnt_idmap *idmap,
+			 struct inode *old_dir, struct dentry *old_dentry,
+			 struct inode *new_dir, struct dentry *new_dentry,
+			 unsigned int flags)
+{
+	int error;
+
+	if (flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT))
+		return -EINVAL;
+
+	if (flags & RENAME_WHITEOUT) {
+		/*
+		 * Check everything that can fail before creating the whiteout,
+		 * so that a failed rename leaves the namespace untouched.
+		 */
+		if (!simple_empty(new_dentry))
+			return -ENOTEMPTY;
+
+		error = ramfs_whiteout(idmap, old_dir, old_dentry);
+		if (error)
+			return error;
+		flags &= ~RENAME_WHITEOUT;
+	}
+
+	return simple_rename(idmap, old_dir, old_dentry, new_dir, new_dentry,
+			     flags);
+}
+
 static const struct inode_operations ramfs_dir_inode_operations = {
 	.create		= ramfs_create,
 	.lookup		= simple_lookup,
@@ -195,7 +238,7 @@ static const struct inode_operations ramfs_dir_inode_operations = {
 	.mkdir		= ramfs_mkdir,
 	.rmdir		= simple_rmdir,
 	.mknod		= ramfs_mknod,
-	.rename		= simple_rename,
+	.rename		= ramfs_rename2,
 	.tmpfile	= ramfs_tmpfile,
 };
 
