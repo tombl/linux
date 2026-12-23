@@ -254,7 +254,7 @@ void __init init_IRQ(void)
 {
 	struct irq_domain *root_domain;
 
-	root_domain = irq_domain_add_linear(NULL, NR_IRQS, &wasm_irq_ops, NULL);
+	root_domain = irq_domain_create_linear(NULL, NR_IRQS, &wasm_irq_ops, NULL);
 	if (!root_domain)
 		panic("root irq domain not available\n");
 
