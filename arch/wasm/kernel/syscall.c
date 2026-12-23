@@ -53,11 +53,12 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		 */
 		local_irq_disable();
 		rcu_note_context_switch(false);
+		regs->user_mode = 0;
 		nr = syscall_enter_from_user_mode(regs, nr);
 		regs->syscall_nr = nr;
 		regs->restart_syscall_nr = -1;
 
-		/* The tick reads user_mode, which a new task has yet to set. */
+		/* The tick reads user_mode to tell whose time it samples. */
 		regs->user_mode = 1;
 		wasm_timer_check();
 		regs->user_mode = 0;
