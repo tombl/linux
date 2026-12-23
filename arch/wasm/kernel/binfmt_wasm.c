@@ -52,8 +52,8 @@ struct wasm_exec_args {
 	size_t random;
 	size_t execfn;
 	int execfd;
+	unsigned int at_flags;
 	unsigned int secureexec : 1;
-	unsigned int preserve_argv0 : 1;
 	unsigned int have_execfd : 1;
 	struct wasm_process_args process;
 };
@@ -144,8 +144,7 @@ static int copy_args(struct linux_binprm *bprm)
 	exec->random = exec->auxv + auxv_size;
 	exec->execfn = exec->random + WASM_AT_RANDOM_SIZE +
 		       bprm->exec - bprm->p;
-	exec->preserve_argv0 =
-		bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0;
+	exec->at_flags = bprm_at_flags(bprm);
 	exec->have_execfd = bprm->have_execfd;
 	exec->execfd = bprm->execfd;
 
@@ -216,7 +215,6 @@ static void create_wasm_auxv(unsigned long *auxv,
 			     unsigned long user_base)
 {
 	const struct cred *cred = current_cred();
-	unsigned long flags = 0;
 
 	memset(auxv, 0, sizeof(current->mm->saved_auxv));
 
@@ -228,9 +226,7 @@ static void create_wasm_auxv(unsigned long *auxv,
 	NEW_AUX_ENT(AT_HWCAP, 0);
 	NEW_AUX_ENT(AT_PAGESZ, PAGE_SIZE);
 	NEW_AUX_ENT(AT_CLKTCK, CLOCKS_PER_SEC);
-	if (exec->preserve_argv0)
-		flags |= AT_FLAGS_PRESERVE_ARGV0;
-	NEW_AUX_ENT(AT_FLAGS, flags);
+	NEW_AUX_ENT(AT_FLAGS, exec->at_flags);
 	NEW_AUX_ENT(AT_UID, from_kuid_munged(cred->user_ns, cred->uid));
 	NEW_AUX_ENT(AT_EUID, from_kuid_munged(cred->user_ns, cred->euid));
 	NEW_AUX_ENT(AT_GID, from_kgid_munged(cred->user_ns, cred->gid));
