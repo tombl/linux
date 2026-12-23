@@ -83,6 +83,10 @@
 	ALLOW_ERROR_INJECTION(sys_##sname, ERRNO);                   \
 	asmlinkage long sys_##sname(const struct pt_regs *__unused)
 
+#define COND_SYSCALL(name) SYSCALL_ALIAS(sys_##name, sys_wasm_ni_syscall)
+/* wasm32 has no separate compat syscall table. */
+#define COND_SYSCALL_COMPAT(name)
+
 #define SYS_NI(name) SYSCALL_ALIAS(sys_##name, sys_ni_posix_timers);
 
 #endif
