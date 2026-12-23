@@ -1,5 +1,10 @@
 LD = $(LLVM_PREFIX)wasm-ld$(LLVM_SUFFIX)
 
+# The target toolchain provides wasm-ld, but its ld.lld may not link
+# native executables. Let HOSTCC choose its linker, including for fixdep.
+KBUILD_HOSTLDFLAGS := $(HOST_LFS_LDFLAGS) $(HOSTLDFLAGS)
+scripts_basic: KBUILD_HOSTLDFLAGS := $(HOST_LFS_LDFLAGS) $(HOSTLDFLAGS)
+
 WASM_FEATURES = -matomics -mbulk-memory -mextended-const -mmultivalue -mmutable-globals -mnontrapping-fptoint -mreference-types -msign-ext -msimd128
 
 cflags-y += -Wno-incompatible-library-redeclaration -D__DISABLE_EXPORTS '-D__builtin_return_address=wasm_kernel_return_address' $(WASM_FEATURES) -mllvm -wasm-enable-sjlj
