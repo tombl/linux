@@ -5,5 +5,6 @@
 struct task_struct;
 
 void wasm_service_remote_request(struct task_struct *task);
+void wasm_account_user_memory(void);
 
 #endif

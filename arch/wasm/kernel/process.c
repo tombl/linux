@@ -232,10 +232,14 @@ static void __noreturn run_user(void)
 	for (;;) {
 		/* A new task may trap before a syscall has ever set this. */
 		regs->user_mode = 1;
+		wasm_account_user_memory();
 		if (!wasm_user_call())
 			break;
 		set_stack_pointer(sp);
 	}
+
+	/* it may have grown since the last tick */
+	wasm_account_user_memory();
 
 	/*
 	 * The image trapped, or its entry point returned without exiting, which

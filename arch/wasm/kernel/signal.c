@@ -1,3 +1,4 @@
+#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -156,6 +157,8 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 		return;
 	}
 
+	/* it may not return */
+	wasm_account_user_memory();
 	if (get_signal(&ksig)) {
 		syscall_restart(regs, true, &ksig.ka);
 		call_signal_handler(&ksig, regs);

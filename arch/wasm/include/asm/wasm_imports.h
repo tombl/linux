@@ -126,6 +126,8 @@ int wasm_import(user, write_zeroes)(void __user *to, unsigned long n);
  */
 int wasm_import(user, put)(void __user *to, u32 value, u32 size);
 int wasm_import(user, get)(u32 *value, const void __user *from, u32 size);
+/* The size of this worker's user memory in pages, or 0 if it has none. */
+u32 wasm_import(user, memory_size)(void);
 int wasm_import(user, futex_atomic_op)(int *oldval, u32 __user *uaddr,
 				       int op, int oparg);
 int wasm_import(user, futex_atomic_cmpxchg)(u32 *oldval, u32 __user *uaddr,
