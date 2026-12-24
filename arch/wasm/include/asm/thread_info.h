@@ -66,6 +66,19 @@ struct thread_info {
 	 * wasm_wait_for_spawns().
 	 */
 	atomic_t spawns_pending;
+	/*
+	 * Set while a kthread holds no wasm stack: what to call on a new one
+	 * when it next gets a cpu. See wasm_kthread_sleep().
+	 */
+	int (*start_fn)(void *);
+	void *start_arg;
+	/*
+	 * The cpu whose worker holds the task's stack, or -1 if the task has a
+	 * worker of its own. Until the stack ends, it can only run there.
+	 */
+	int stack_cpu;
+	/* A new kthread that has yet to report to its creator, from any cpu. */
+	bool kthread_reporting;
 };
 
 #ifndef current_thread_info

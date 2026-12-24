@@ -256,7 +256,26 @@ void *kthread_probe_data(struct task_struct *task)
 	return data;
 }
 
-static void __kthread_parkme(struct kthread *self)
+/*
+ * Calls schedule() for a kthread that slept before its function started, with
+ * preemption disabled. Such a kthread has nothing on its stack that it needs,
+ * so an architecture may drop the stack during the sleep, and call restart()
+ * on another one instead of returning.
+ */
+#ifndef arch_kthread_sleep
+#define arch_kthread_sleep(restart)	schedule_preempt_disabled()
+#endif
+
+static void kthread_sleep(void (*restart)(void))
+{
+	if (restart)
+		arch_kthread_sleep(restart);
+	else
+		schedule_preempt_disabled();
+	preempt_enable();
+}
+
+static void __kthread_parkme(struct kthread *self, void (*restart)(void))
 {
 	for (;;) {
 		/*
@@ -279,15 +298,14 @@ static void __kthread_parkme(struct kthread *self)
 		 */
 		preempt_disable();
 		complete(&self->parked);
-		schedule_preempt_disabled();
-		preempt_enable();
+		kthread_sleep(restart);
 	}
 	__set_current_state(TASK_RUNNING);
 }
 
 void kthread_parkme(void)
 {
-	__kthread_parkme(to_kthread(current));
+	__kthread_parkme(to_kthread(current), NULL);
 }
 EXPORT_SYMBOL_GPL(kthread_parkme);
 
@@ -377,6 +395,36 @@ static void kthread_affine_node(void)
 	free_cpumask_var(affinity);
 }
 
+/* Calls a kthread's function, once it isn't to be parked. */
+static void __noreturn kthread_call(void)
+{
+	struct kthread *self = to_kthread(current);
+
+	__kthread_parkme(self, kthread_call);
+	kthread_exit(self->threadfn(self->data));
+}
+
+/* Goes on with a new kthread once its creator has woken it. */
+static void __noreturn kthread_start(void)
+{
+	struct kthread *self = to_kthread(current);
+
+	self->started = 1;
+
+	/*
+	 * Apply default node affinity if no call to kthread_bind[_mask]() nor
+	 * kthread_affine_preferred() was issued before the first wake-up.
+	 */
+	if (!(current->flags & PF_NO_SETAFFINITY) && !self->preferred_affinity)
+		kthread_affine_node();
+
+	if (test_bit(KTHREAD_SHOULD_STOP, &self->flags))
+		kthread_exit(-EINTR);
+
+	cgroup_kthread_ready();
+	kthread_call();
+}
+
 static int kthread(void *_create)
 {
 	static const struct sched_param param = { .sched_priority = 0 };
@@ -386,7 +434,6 @@ static int kthread(void *_create)
 	void *data = create->data;
 	struct completion *done;
 	struct kthread *self;
-	int ret;
 
 	self = to_kthread(current);
 
@@ -409,7 +456,7 @@ static int kthread(void *_create)
 	sched_setscheduler_nocheck(current, SCHED_NORMAL, &param);
 
 	/* OK, tell user we're spawned, wait for stop or wakeup */
-	__set_current_state(TASK_UNINTERRUPTIBLE);
+	__set_current_state(TASK_IDLE);
 	create->result = current;
 	/*
 	 * Thread is going to call schedule(), do not preempt it,
@@ -417,25 +464,8 @@ static int kthread(void *_create)
 	 */
 	preempt_disable();
 	complete(done);
-	schedule_preempt_disabled();
-	preempt_enable();
-
-	self->started = 1;
-
-	/*
-	 * Apply default node affinity if no call to kthread_bind[_mask]() nor
-	 * kthread_affine_preferred() was issued before the first wake-up.
-	 */
-	if (!(current->flags & PF_NO_SETAFFINITY) && !self->preferred_affinity)
-		kthread_affine_node();
-
-	ret = -EINTR;
-	if (!test_bit(KTHREAD_SHOULD_STOP, &self->flags)) {
-		cgroup_kthread_ready();
-		__kthread_parkme(self);
-		ret = threadfn(data);
-	}
-	kthread_exit(ret);
+	kthread_sleep(kthread_start);
+	kthread_start();
 }
 
 /* called from kernel_clone() to get node information for about to be created task */
