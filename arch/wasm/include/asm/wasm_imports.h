@@ -124,6 +124,33 @@ int wasm_import(user, compile_end)(u32 maximum_memory_pages,
 void wasm_import(user, exec_cached)(u32 handle, u32 minimum_pages,
 				    u32 maximum_pages);
 void wasm_import(user, compile_abort)(void);
+
+struct wasm_code_link;
+
+/* What the host needs to link code into this worker's instance. */
+struct wasm_code_host {
+	u32 handle;
+	/* The exec cache's handle for the module, or 0. */
+	u32 cached;
+	/* Where to publish the module for the exec cache, or NULL. */
+	struct wasm_exec_image *image;
+	const struct wasm_code_link *links;
+	u32 nr_imports;
+	u32 nr_slots;
+	u32 first_slot;
+	u32 table_base;
+	u32 table_size;
+};
+
+/*
+ * Instantiates the module that this worker holds under handle, or as the
+ * cached image, or whose bytes were last written after compile_begin(), and
+ * fills the table. Returns WASM_CODE_NEED_BYTES if it has none of these.
+ */
+#define WASM_CODE_NEED_BYTES 1
+int wasm_import(user, code_link)(const struct wasm_code_host *code);
+/* Forgets the module and clears its table entries. */
+void wasm_import(user, code_unlink)(const struct wasm_code_host *code);
 /* Lets the exec successor run, then ends this worker. */
 void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
 /*

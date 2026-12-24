@@ -1,3 +1,4 @@
+#include <asm/code.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -139,6 +140,10 @@ wasm_clear_active_siginfo(void)
 void arch_do_signal_or_restart(struct pt_regs *regs)
 {
 	struct ksignal ksig;
+
+	/* A handler may be in code this thread has yet to link. */
+	if (test_thread_flag(TIF_CODE_SYNC))
+		wasm_code_sync();
 
 	/*
 	 * Once a handler has escaped, run nothing more on this exit, not even

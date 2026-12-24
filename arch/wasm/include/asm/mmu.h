@@ -4,6 +4,7 @@
 
 #ifndef __ASSEMBLER__
 
+#include <asm/code.h>
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 
@@ -41,6 +42,9 @@ typedef struct {
 
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
+
+	/* The code the process loaded since it started. */
+	struct wasm_code_log code;
 } mm_context_t;
 
 #endif /* !__ASSEMBLER__ */

@@ -480,6 +480,11 @@ int wasm_exec_cache_use(struct wasm_exec_lookup *lookup,
 	return 0;
 }
 
+u32 wasm_exec_cache_handle(struct wasm_exec_lookup *lookup)
+{
+	return lookup->entry->image.handle;
+}
+
 struct wasm_exec_image *wasm_exec_cache_image(struct wasm_exec_lookup *lookup)
 {
 	return lookup->role == WASM_EXEC_COMPILE ? &lookup->entry->image : NULL;

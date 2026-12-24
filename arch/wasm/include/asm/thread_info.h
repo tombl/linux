@@ -66,6 +66,8 @@ struct thread_info {
 	 * wasm_wait_for_spawns().
 	 */
 	atomic_t spawns_pending;
+	/* How far this worker has replayed the mm's code log. */
+	u32 code_seq;
 };
 
 #ifndef current_thread_info
@@ -93,5 +95,9 @@ struct thread_info {
 	}
 
 #include <asm-generic/thread_info_tif.h>
+
+/* The process loaded code that this thread's worker lacks. */
+#define TIF_CODE_SYNC		16
+#define _TIF_CODE_SYNC		BIT(TIF_CODE_SYNC)
 
 #endif

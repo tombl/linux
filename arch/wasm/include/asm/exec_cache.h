@@ -25,6 +25,8 @@ int wasm_exec_cache_lookup(struct file *file, loff_t *filesize,
 			   struct wasm_exec_lookup *lookup);
 int wasm_exec_cache_use(struct wasm_exec_lookup *lookup,
 			u32 maximum_memory_pages);
+/* The page's handle for the image of a HIT. */
+u32 wasm_exec_cache_handle(struct wasm_exec_lookup *lookup);
 struct wasm_exec_image *wasm_exec_cache_image(struct wasm_exec_lookup *lookup);
 void wasm_exec_cache_compiled(struct wasm_exec_lookup *lookup, int ret);
 void wasm_exec_cache_finish(struct wasm_exec_lookup *lookup);

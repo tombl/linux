@@ -178,6 +178,8 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->image_cred = NULL;
 	task_thread_info(dst)->exec_preparing = false;
 	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
+	task_thread_info(dst)->code_seq = 0;
+	clear_tsk_thread_flag(dst, TIF_CODE_SYNC);
 	return 0;
 }
 
@@ -190,6 +192,10 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 static void __noreturn run_user(void)
 {
 	void *sp = get_stack_pointer();
+
+	/* A new thread, or a COPY clone, of a process that loaded code. */
+	if (current->mm->context.code.seq != current_thread_info()->code_seq)
+		wasm_code_sync();
 
 	while (wasm_user_call())
 		set_stack_pointer(sp);

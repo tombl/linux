@@ -39,5 +39,9 @@ __SYSCALL(__NR_wasm_sem_timedwait, sys_wasm_sem_timedwait)
 __SYSCALL(__NR_wasm_sem_post, sys_wasm_sem_post)
 #define __NR_wasm_sem_getvalue (__NR_arch_specific_syscall + 8)
 __SYSCALL(__NR_wasm_sem_getvalue, sys_wasm_sem_getvalue)
+#define __NR_wasm_code_load (__NR_arch_specific_syscall + 9)
+__SYSCALL(__NR_wasm_code_load, sys_wasm_code_load)
+#define __NR_wasm_code_unload (__NR_arch_specific_syscall + 10)
+__SYSCALL(__NR_wasm_code_unload, sys_wasm_code_unload)
 
 #endif

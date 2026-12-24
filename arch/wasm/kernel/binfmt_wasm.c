@@ -463,6 +463,62 @@ static void exec_drop_image_cred(void)
 	}
 }
 
+/*
+ * A dynamically linked program starts with the "dylink.0" section of the
+ * WebAssembly tool conventions, and names its interpreter in an "interp"
+ * section right after it. As with ELF, the kernel runs the interpreter, but
+ * hands it the program as AT_EXECFD: the interpreter loads it like any other
+ * code. Returns whether bprm now has an interpreter, or an error.
+ */
+static int read_leb_u32(const u8 *buf, size_t len, size_t *pos, u32 *value)
+{
+	*value = 0;
+	for (int shift = 0; shift < 35 && *pos < len; shift += 7) {
+		u8 byte = buf[(*pos)++];
+
+		*value |= (u32)(byte & 0x7f) << shift;
+		if (!(byte & 0x80))
+			return 0;
+	}
+	return -ENOEXEC;
+}
+
+static int find_interpreter(struct linux_binprm *bprm)
+{
+	static const char dylink[] = "\bdylink.0", section[] = "\6interp";
+	const u8 *head = (const u8 *)bprm->buf;
+	char buf[PATH_MAX + 16];
+	struct file *interp;
+	size_t pos = 9;
+	loff_t offset;
+	ssize_t n;
+	u32 size;
+
+	/* The header, a custom section's id, its size, and its name. */
+	if (head[8] != 0 || read_leb_u32(head, BINPRM_BUF_SIZE, &pos, &size) ||
+	    memcmp(head + pos, dylink, sizeof(dylink) - 1))
+		return 0;
+	offset = (loff_t)pos + size;
+	n = kernel_read(bprm->file, buf, sizeof(buf) - 1, &offset);
+	if (n < 0)
+		return n;
+	pos = 1;
+	/* A shared library, or a program with no interpreter, cannot run. */
+	if (n < 2 || buf[0] != 0 || read_leb_u32(buf, n, &pos, &size) ||
+	    size > n - pos || size < sizeof(section) ||
+	    memcmp(buf + pos, section, sizeof(section) - 1))
+		return -ENOEXEC;
+	buf[pos + size] = '\0';
+	interp = open_exec(buf + pos + sizeof(section) - 1);
+	if (IS_ERR(interp))
+		return PTR_ERR(interp);
+	bprm->interpreter = interp;
+	bprm->have_execfd = 1;
+	bprm->execfd_creds = 1;
+	bprm->interp_flags |= BINPRM_FLAGS_TRANSPARENT_INTERP;
+	return 1;
+}
+
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
 	struct wasm_exec_lookup cache;
@@ -478,6 +534,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
 		return -ENOEXEC;
+
+	ret = find_interpreter(bprm);
+	if (ret)
+		return ret < 0 ? ret : 0;
 
 	ret = file_get_size(bprm->file, &filesize);
 	if (ret < 0)
@@ -588,6 +648,8 @@ compiled:
 	 * new one; until then, nothing can service remote access to the new mm.
 	 */
 	WRITE_ONCE(current_thread_info()->context_mm, NULL);
+	/* The new mm has loaded no code yet. */
+	current_thread_info()->code_seq = 0;
 	/* Either way, the task now owns the memory of its image. */
 	exec_drop_image_cred();
 
@@ -599,6 +661,8 @@ compiled:
 	 * this exec is secure: copy_args() ran too early to know.
 	 */
 	current->mm->context.exec_args->secureexec = bprm->secureexec;
+	/* Nor did it know the descriptor, which begin_new_exec() installed. */
+	current->mm->context.exec_args->execfd = bprm->execfd;
 
 	set_binfmt(&wasm_format);
 
