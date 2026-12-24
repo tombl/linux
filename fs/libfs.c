@@ -917,13 +917,15 @@ int simple_write_begin(const struct kiocb *iocb, struct address_space *mapping,
 {
 	struct folio *folio;
 
-	folio = __filemap_get_folio(mapping, pos / PAGE_SIZE, FGP_WRITEBEGIN,
+	folio = __filemap_get_folio(mapping, pos / PAGE_SIZE,
+			FGP_WRITEBEGIN | fgf_set_order(len),
 			mapping_gfp_mask(mapping));
 	if (IS_ERR(folio))
 		return PTR_ERR(folio);
 
 	*foliop = folio;
 
+	len = min_t(size_t, len, folio_size(folio) - offset_in_folio(folio, pos));
 	if (!folio_test_uptodate(folio) && (len != folio_size(folio))) {
 		size_t from = offset_in_folio(folio, pos);
 
