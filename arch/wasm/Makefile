@@ -7,7 +7,7 @@ scripts_basic: KBUILD_HOSTLDFLAGS := $(HOST_LFS_LDFLAGS) $(HOSTLDFLAGS)
 
 WASM_FEATURES = -matomics -mbulk-memory -mextended-const -mmultivalue -mmutable-globals -mnontrapping-fptoint -mreference-types -msign-ext -msimd128
 
-cflags-y += -Wno-incompatible-library-redeclaration -D__DISABLE_EXPORTS '-D__builtin_return_address=wasm_kernel_return_address' $(WASM_FEATURES) -mllvm -wasm-enable-sjlj
+cflags-y += -Wno-incompatible-library-redeclaration -D__DISABLE_EXPORTS '-D__builtin_return_address(level)=((void*)0)' $(WASM_FEATURES) -mllvm -wasm-enable-sjlj
 aflags-y += -D__DISABLE_EXPORTS
 ldflags-y += --import-memory --max-memory=4294967296 --shared-memory --no-merge-data-segments --export-table
 

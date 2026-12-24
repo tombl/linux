@@ -8,6 +8,6 @@
 		return name(regs);                               \
 	}
 
-#define _THIS_IP_ (unsigned long)__builtin_return_address(-1)
+#define _THIS_IP_ 0UL
 
 #endif
