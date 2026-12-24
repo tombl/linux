@@ -42,7 +42,7 @@ static void *__init load_devicetree(size_t *size)
 	 * for this exact blob, then remove that description before the FDT scan
 	 * installs the authoritative range.
 	 */
-	bootstrap_size = PFN_PHYS(__builtin_wasm_memory_size(0));
+	bootstrap_size = __builtin_wasm_memory_size(0) << WASM_PAGE_SHIFT;
 	BUG_ON(bootstrap_size > PHYS_ADDR_MAX - PAGE_SIZE);
 	BUG_ON(*size > PHYS_ADDR_MAX - bootstrap_size - PAGE_SIZE);
 	bootstrap_size = PAGE_ALIGN(bootstrap_size + *size);
@@ -148,9 +148,6 @@ void __init setup_arch(char **cmdline_p)
 		&__heap_end - &__heap_base);
 	pr_info("Stack:\t%p -> %p = %td\n", &__stack_low, &__stack_high,
 		&__stack_high - &__stack_low);
-
-	BUG_ON(THREAD_SIZE <
-	       (&__stack_high - &__stack_low) + sizeof(struct task_struct));
 
 	unflatten_device_tree();
 

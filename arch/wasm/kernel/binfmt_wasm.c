@@ -17,10 +17,10 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 
-/* Four pages amortize host calls without requiring a large kernel allocation. */
+/* This amortizes host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
 #define WASM_ARG_LIMIT SZ_256K
-#define WASM32_MAX_MEMORY_PAGES (1U << (32 - PAGE_SHIFT))
+#define WASM32_MAX_MEMORY_PAGES (1U << (32 - WASM_PAGE_SHIFT))
 
 /*
  * binfmt_wasm hands userland its arguments through a flat blob rather than the
@@ -66,7 +66,7 @@ static u32 user_memory_limit_pages(void)
 
 	/* WebAssembly memory limits are an intentional exec-time snapshot. */
 	return limit == RLIM_INFINITY ? WASM32_MAX_MEMORY_PAGES :
-				       limit / SZ_64K;
+				       limit / WASM_PAGE_SIZE;
 }
 
 static struct linux_binfmt wasm_format = {
@@ -224,7 +224,8 @@ static void create_wasm_auxv(unsigned long *auxv,
 		*auxv++ = (val); \
 	} while (0)
 	NEW_AUX_ENT(AT_HWCAP, 0);
-	NEW_AUX_ENT(AT_PAGESZ, PAGE_SIZE);
+	/* Userspace manages its memory in WebAssembly pages. */
+	NEW_AUX_ENT(AT_PAGESZ, WASM_PAGE_SIZE);
 	NEW_AUX_ENT(AT_CLKTCK, CLOCKS_PER_SEC);
 	NEW_AUX_ENT(AT_FLAGS, exec->at_flags);
 	NEW_AUX_ENT(AT_UID, from_kuid_munged(cred->user_ns, cred->uid));

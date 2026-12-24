@@ -4,6 +4,15 @@
 #include <linux/pfn.h>
 #include <vdso/page.h>
 
+/*
+ * The unit of memory.size and memory.grow, and of every limit on a
+ * WebAssembly.Memory. Programs see it as their page size: they manage their
+ * own memory, which the kernel's smaller pages never map.
+ */
+#define WASM_PAGE_SHIFT 16
+#define WASM_PAGE_SIZE (_AC(1, UL) << WASM_PAGE_SHIFT)
+#define USER_PAGE_SHIFT WASM_PAGE_SHIFT
+
 #define PAGE_OFFSET _AC(CONFIG_DEFAULT_MEM_START, UL)
 #define PHYS_OFFSET _AC(CONFIG_DEFAULT_MEM_START, UL)
 
