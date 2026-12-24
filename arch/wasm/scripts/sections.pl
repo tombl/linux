@@ -22,9 +22,8 @@ my %keep = map { $_ => 1 } qw(
     .builtin_fw
     .con_initcall.init
     .init.setup
-    .data.once
 
-    .data..percpu
+    .percpu
 );
 
 while (<>) {

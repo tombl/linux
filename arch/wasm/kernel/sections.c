@@ -83,8 +83,7 @@ void __init init_sections(unsigned long node)
 	SECTION(".builtin_fw",		__start_builtin_fw,	_,	__end_builtin_fw);
 	SECTION(".con_initcall.init",	__con_initcall_start,	_,	__con_initcall_end);
 	SECTION(".init.setup",		__setup_start,		_,	__setup_end);
-	SECTION(".data.once",		__start_once,		_,	__end_once);
-	SECTION(".data..percpu",	__per_cpu_start,	_,	__per_cpu_end);
+	SECTION(".percpu",		__per_cpu_start,	_,	__per_cpu_end);
 
 	/* pcpu_embed_first_chunk() copies the initial values from here. */
 	__per_cpu_load = __per_cpu_start;

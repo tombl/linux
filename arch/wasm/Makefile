@@ -4,7 +4,7 @@ WASM_FEATURES = -matomics -mbulk-memory -mextended-const -mmultivalue -mmutable-
 
 cflags-y += -Wno-incompatible-library-redeclaration -D__DISABLE_EXPORTS '-D__builtin_return_address=wasm_kernel_return_address' $(WASM_FEATURES) -mllvm -wasm-enable-sjlj
 aflags-y += -D__DISABLE_EXPORTS
-ldflags-y += --import-memory --max-memory=4294967296 --shared-memory --no-merge-data-segments --export-table
+ldflags-y += --import-memory --max-memory=4294967296 --shared-memory --export-table
 
 KBUILD_CFLAGS += $(cflags-y)
 KBUILD_AFLAGS += $(aflags-y)

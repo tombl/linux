@@ -1,6 +1,12 @@
 #ifndef _WASM_PERCPU_H
 #define _WASM_PERCPU_H
 
+/*
+ * wasm-ld merges every section whose name starts with .data. into .data, but
+ * this one has to stay apart.
+ */
+#define PER_CPU_BASE_SECTION ".percpu"
+
 #include <asm-generic/percpu.h>
 
 /*
