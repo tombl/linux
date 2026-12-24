@@ -61,7 +61,20 @@ static struct clocksource clocksource = {
 	.read = clock_read,
 	.flags = CLOCK_SOURCE_IS_CONTINUOUS,
 	.mask = CLOCKSOURCE_MASK(64),
+	/* it counts nanoseconds */
+	.mult = 1 << 23,
+	.shift = 23,
 };
+
+/*
+ * Without this the kernel counts ticks until late in boot. It takes few timer
+ * interrupts by then, so the wall clock would start behind by most of the
+ * time that boot took.
+ */
+struct clocksource *__init clocksource_default_clock(void)
+{
+	return &clocksource;
+}
 
 void read_persistent_clock64(struct timespec64 *ts)
 {
@@ -122,7 +135,7 @@ void __init time_init(void)
 {
 	int ret;
 
-	if (clocksource_register_khz(&clocksource, 1000 * 1000))
+	if (__clocksource_register(&clocksource))
 		panic("unable to register clocksource\n");
 
 	timer_irq = irq_create_mapping(NULL, TIMER_IRQ);
