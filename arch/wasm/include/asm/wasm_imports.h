@@ -106,14 +106,21 @@ struct wasm_exec_image {
 	u32 published;
 };
 
+/* The memory an image is about to get, in WebAssembly pages. */
+struct wasm_exec_bounds {
+	u32 minimum_pages;
+	u32 maximum_pages;
+};
+
 int wasm_import(user, compile_begin)(u32 len);
 int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
 /*
  * Validates and compiles the image, for an exec whose RLIMIT_AS allows
- * maximum_memory_pages. With image, also publishes it for the exec cache,
- * once it passes every check.
+ * maximum_memory_pages, and stores its bounds. With image, also publishes it
+ * for the exec cache, once it passes every check.
  */
 int wasm_import(user, compile_end)(u32 maximum_memory_pages,
+				   struct wasm_exec_bounds *bounds,
 				   struct wasm_exec_image *image);
 /*
  * Makes the page's image under handle, which the exec cache found, this
@@ -174,6 +181,10 @@ void wasm_import(user, halt_signal_handler)(void);
 int wasm_import(user, read)(void *to, const void __user *from, unsigned long n);
 int wasm_import(user, write)(void __user *to, const void *from, unsigned long n);
 int wasm_import(user, write_zeroes)(void __user *to, unsigned long n);
+/* The size of this worker's user memory in 64 KiB pages, or 0 if it has none. */
+u32 wasm_import(user, memory_size)(void);
+/* Grows it by that many. Returns the size before, or -ENOMEM. */
+int wasm_import(user, memory_grow)(u32 pages);
 int wasm_import(user, futex_atomic_op)(int *oldval, u32 __user *uaddr,
 				       int op, int oparg);
 int wasm_import(user, futex_atomic_cmpxchg)(u32 *oldval, u32 __user *uaddr,

@@ -5,6 +5,7 @@
 #include <linux/fs.h>
 #include <linux/types.h>
 
+struct wasm_exec_bounds;
 struct wasm_exec_entry;
 
 /* What an exec holds of the exec cache, from lookup until finish. */
@@ -24,7 +25,8 @@ struct wasm_exec_lookup {
 int wasm_exec_cache_lookup(struct file *file, loff_t *filesize,
 			   struct wasm_exec_lookup *lookup);
 int wasm_exec_cache_use(struct wasm_exec_lookup *lookup,
-			u32 maximum_memory_pages);
+			u32 maximum_memory_pages,
+			struct wasm_exec_bounds *bounds);
 struct wasm_exec_image *wasm_exec_cache_image(struct wasm_exec_lookup *lookup);
 void wasm_exec_cache_compiled(struct wasm_exec_lookup *lookup, int ret);
 void wasm_exec_cache_finish(struct wasm_exec_lookup *lookup);

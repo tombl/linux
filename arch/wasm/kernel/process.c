@@ -4,6 +4,7 @@
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
+#include <asm/user_memory.h>
 #include <asm/wasm_imports.h>
 #include <linux/cred.h>
 #include <linux/entry-common.h>
@@ -550,6 +551,13 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 			WASM_USER_MEMORY_SHARE : WASM_USER_MEMORY_COPY;
 	if (user_memory != WASM_USER_MEMORY_NONE)
 		task_thread_info(p)->context_mm = p->mm;
+	if (user_memory == WASM_USER_MEMORY_COPY) {
+		ret = wasm_user_memory_copy(p->mm);
+		if (ret) {
+			kfree(bootstrap_args);
+			return ret;
+		}
+	}
 	/*
 	 * A thread's exec ends the other threads, which leaves this worker the
 	 * only user of the memory; another process sharing it lives on.

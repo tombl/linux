@@ -1544,7 +1544,7 @@ void exit_mmap(struct mm_struct *mm)
 		return;
 
 #ifdef CONFIG_WASM
-	wasm_remote_mm_shutdown(mm);
+	wasm_exit_mmap(mm);
 #endif
 
 	mm->total_vm = 0;
@@ -1559,6 +1559,7 @@ void exit_mmap(struct mm_struct *mm)
 		delete_vma(mm, vma);
 		cond_resched();
 	}
+	mm_flags_set(MMF_OOM_SKIP, mm);
 	__mt_destroy(&mm->mm_mt);
 	mmap_write_unlock(mm);
 }
