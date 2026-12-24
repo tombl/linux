@@ -322,11 +322,22 @@ static u64 read_sum_exec_runtime(struct task_struct *t)
 }
 #endif /* !CONFIG_64BIT */
 
+/* Keep estimates out of the raw counters used to start POSIX CPU timers. */
+static bool sample_task_cputime(struct task_struct *t, u64 *ut, u64 *st, bool live)
+{
+#ifdef CONFIG_WASM
+	if (live)
+		return wasm_task_cputime(t, ut, st);
+#endif
+	return task_cputime(t, ut, st);
+}
+
 /*
  * Accumulate raw cputime values of dead tasks (sig->[us]time) and live
  * tasks (sum on group iteration) belonging to @tsk's group.
  */
-void thread_group_cputime(struct task_struct *tsk, struct task_cputime *times)
+static void __thread_group_cputime(struct task_struct *tsk,
+				   struct task_cputime *times, bool live)
 {
 	struct signal_struct *sig = tsk->signal;
 	struct task_struct *t;
@@ -350,12 +361,22 @@ void thread_group_cputime(struct task_struct *tsk, struct task_cputime *times)
 		times->sum_exec_runtime = sig->sum_sched_runtime;
 
 		__for_each_thread(sig, t) {
-			task_cputime(t, &utime, &stime);
+			bool pending = sample_task_cputime(t, &utime, &stime, live);
+
 			times->utime += utime;
 			times->stime += stime;
-			times->sum_exec_runtime += read_sum_exec_runtime(t);
+			/* A wasm worker may not take another tick for seconds. */
+			if (live && pending)
+				times->sum_exec_runtime += task_sched_runtime(t);
+			else
+				times->sum_exec_runtime += read_sum_exec_runtime(t);
 		}
 	}
+}
+
+void thread_group_cputime(struct task_struct *tsk, struct task_cputime *times)
+{
+	__thread_group_cputime(tsk, times, false);
 }
 
 #ifdef CONFIG_IRQ_TIME_ACCOUNTING
@@ -846,7 +867,7 @@ void task_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
 		.sum_exec_runtime = p->se.sum_exec_runtime,
 	};
 
-	if (task_cputime(p, &cputime.utime, &cputime.stime))
+	if (sample_task_cputime(p, &cputime.utime, &cputime.stime, true))
 		cputime.sum_exec_runtime = task_sched_runtime(p);
 	cputime_adjust(&cputime, &p->prev_cputime, ut, st);
 }
@@ -856,7 +877,7 @@ void thread_group_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
 {
 	struct task_cputime cputime;
 
-	thread_group_cputime(p, &cputime);
+	__thread_group_cputime(p, &cputime, IS_ENABLED(CONFIG_WASM));
 	cputime_adjust(&cputime, &p->signal->prev_cputime, ut, st);
 }
 #endif /* !CONFIG_VIRT_CPU_ACCOUNTING_NATIVE */

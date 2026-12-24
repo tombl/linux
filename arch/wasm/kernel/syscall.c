@@ -72,18 +72,15 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		 */
 		local_irq_disable();
 		rcu_note_context_switch(false);
-		regs->user_mode = 0;
 		regs->syscall_nr = nr;
 		regs->syscall_return = -ENOSYS;
 		regs->restart_syscall_nr = -1;
 		dispatch = syscall_enter_from_user_mode_randomize_stack(regs, &nr);
 
-		/*
-		 * Deliver timers armed against a busy task that only enters the
-		 * kernel for syscalls; nothing else polls the clockevent deadline
-		 * for it.
-		 */
+		/* The tick on entry samples the user interval, the one on exit the syscall. */
+		regs->user_mode = 1;
 		wasm_timer_check();
+		regs->user_mode = 0;
 		wasm_service_remote_request(current);
 
 		if (unlikely(nr == __NR_exit_group || nr == __NR_exit ||
@@ -92,6 +89,8 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 
 		if (dispatch && nr >= 0 && nr < ARRAY_SIZE(syscall_table))
 			regs->syscall_return = syscall_table[nr](regs);
+
+		wasm_timer_check();
 
 		/*
 		 * A successful exec continues in its successor worker, which

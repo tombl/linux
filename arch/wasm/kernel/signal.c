@@ -1,4 +1,5 @@
 #include <asm/remote_vm.h>
+#include <asm/irq.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -83,6 +84,8 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	local_irq_disable();
 	enter_from_user_mode(regs);
 	local_irq_enable();
+	/* A handler can spend seconds in userspace without a syscall. */
+	wasm_timer_check();
 
 	/*
 	 * A synchronous handler can make nested syscalls, which use the same
