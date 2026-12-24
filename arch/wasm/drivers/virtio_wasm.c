@@ -239,7 +239,9 @@ static void _enable(void *arg)
 
 	wasm_virtio_enable_vring(vw_dev->host_id, vq->index,
 				 virtqueue_get_vring_size(vq),
-				 virtqueue_get_desc_addr(vq), vw_vq->irq);
+				 virtqueue_get_desc_addr(vq),
+				 virtqueue_get_avail_addr(vq),
+				 virtqueue_get_used_addr(vq), vw_vq->irq);
 }
 
 static struct virtqueue *vw_setup_vq(struct virtio_device *vdev, unsigned index,
