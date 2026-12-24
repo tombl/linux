@@ -14,12 +14,16 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->context.remote.request = NULL;
 	mm->context.remote.accepting = true;
 	mm->context.exec_args = NULL;
+	if (mm->context.strings)
+		refcount_inc(&mm->context.strings->refs);
 	return 0;
 }
 
 void wasm_destroy_context(struct mm_struct *mm)
 {
 	kfree(mm->context.exec_args);
+	if (mm->context.strings && refcount_dec_and_test(&mm->context.strings->refs))
+		kfree_sensitive(mm->context.strings);
 	WARN_ON_ONCE(mm->context.remote.accepting);
 	WARN_ON_ONCE(atomic_read(&mm->context.remote.state) !=
 		     WASM_REMOTE_IDLE);
