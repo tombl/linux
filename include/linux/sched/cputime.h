@@ -45,6 +45,10 @@ static inline void task_cputime_scaled(struct task_struct *t,
 }
 #endif
 
+#ifdef CONFIG_WASM
+bool wasm_task_cputime(struct task_struct *t, u64 *utime, u64 *stime);
+#endif
+
 extern void task_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st);
 extern void thread_group_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st);
 extern void cputime_adjust(struct task_cputime *curr, struct prev_cputime *prev,

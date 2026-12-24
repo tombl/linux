@@ -2,6 +2,7 @@
 #include <asm/globals.h>
 #include <asm/irq.h>
 #include <asm/remote_vm.h>
+#include <asm/timer.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
 #include <asm/wasm_imports.h>
@@ -193,6 +194,7 @@ static void __noreturn run_user(void)
 
 	for (;;) {
 		wasm_account_user_memory();
+		current_pt_regs()->user_mode = 1;
 		if (!wasm_user_call())
 			break;
 		set_stack_pointer(sp);
@@ -203,6 +205,8 @@ static void __noreturn run_user(void)
 	// executed, or an out of range memory access.)
 
 	local_irq_enable();
+	wasm_timer_poll();
+	current_pt_regs()->user_mode = 0;
 	/* A fatal fault ends the whole process, not only the faulting thread. */
 	do_group_exit(SIGSEGV);
 }
@@ -419,7 +423,6 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	wasm_service_remote_request(task);
 
 	syscall_exit_to_user_mode(regs);
-	regs->user_mode = 1;
 	run_user();
 }
 
