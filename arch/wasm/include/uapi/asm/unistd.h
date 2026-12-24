@@ -7,10 +7,17 @@
 #define __ARCH_WANT_SET_GET_RLIMIT
 #define __ARCH_WANT_TIME32_SYSCALLS
 #define __ARCH_WANT_SYNC_FILE_RANGE2
-#define __ARCH_WANT_NO_MEMORY_SYSCALLS
-#define __ARCH_WANT_NO_RT_SIGRETURN
 
 #include <asm-generic/unistd.h>
+
+/* User memory and signal returns are managed by the wasm runtime. */
+#undef __NR_rt_sigreturn
+#undef __NR_brk
+#undef __NR_munmap
+#undef __NR_mremap
+#undef __NR3264_mmap
+#undef __NR_mmap
+#undef __NR_mmap2
 
 #define __NR_set_thread_area (__NR_arch_specific_syscall + 0)
 __SYSCALL(__NR_set_thread_area, sys_set_thread_area)
