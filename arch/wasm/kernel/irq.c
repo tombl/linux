@@ -46,31 +46,30 @@ u64 wasm_get_timer_deadline(void)
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
-	u64 deadline = __this_cpu_read(timer_deadline_ns);
-	u64 now;
+	u64 deadline = wasm_get_timer_deadline();
+	unsigned int waits = 0;
 	s64 timeout_ns;
 	int ret;
 
-	if (deadline == 0) {
-		timeout_ns = -1; // forever
-	} else {
-		now = wasm_kernel_get_now_nsec();
-		if ((s64)(deadline - now) <= 0) {
-			__this_cpu_write(timer_deadline_ns, 0);
-			pend_irq(pending, TIMER_IRQ);
-			raw_local_irq_enable();
-			return;
+	do {
+		s64 wait_ms = wasm_kernel_next_wait_ms(waits++);
+
+		timeout_ns = wait_ms < 0 ? -1 : wait_ms * NSEC_PER_MSEC;
+		if (deadline) {
+			s64 left_ns = deadline - wasm_kernel_get_now_nsec();
+
+			if (left_ns <= 0) {
+				wasm_set_timer_deadline(0);
+				pend_irq(pending, TIMER_IRQ);
+				break;
+			}
+			if (timeout_ns < 0 || left_ns < timeout_ns)
+				timeout_ns = left_ns;
 		}
-		timeout_ns = deadline - now;
-	}
 
-	ret = __builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
-						  timeout_ns);
-
-	if (ret == 2 /* timeout reached */) {
-		__this_cpu_write(timer_deadline_ns, 0);
-		pend_irq(pending, TIMER_IRQ);
-	}
+		ret = __builtin_wasm_memory_atomic_wait64(
+			&pending->summary.counter, 0, timeout_ns);
+	} while (ret == 2 /* timeout reached */);
 
 	raw_local_irq_enable();
 }
