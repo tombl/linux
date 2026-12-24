@@ -63,6 +63,24 @@ static inline unsigned long long wasm_kernel_get_now_nsec(void)
  */
 int wasm_import(kernel, next_wait_ms)(unsigned int waits);
 
+#define WASM_WAIT_TIMED_OUT 2
+
+/*
+ * Sleep while *word is value, for a wait that another worker ends soon, like a
+ * lock handoff. May return early: call it in a loop that checks the word.
+ *
+ * Every 20 ms without a wakeup it calls the host. If the host has ended the
+ * worker that would notify, this one would otherwise sleep for ever in WebKit,
+ * which ends a worker only when it runs, and would keep all of the machine's
+ * memory. The call also lets a garbage collection finish, as above.
+ */
+static __always_inline void wasm_wait_briefly(int *word, int value)
+{
+	if (__builtin_wasm_memory_atomic_wait32(word, value, 20 * 1000 * 1000) ==
+	    WASM_WAIT_TIMED_OUT)
+		wasm_kernel_next_wait_ms(1);
+}
+
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 
 enum wasm_user_memory {

@@ -212,8 +212,10 @@ void cpu_relax(void)
 	struct pending_irqs *pending;
 	local_irq_save(flags);
 	pending = this_cpu_ptr(&irq_pending);
-	__builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
-					    CPU_RELAX_TIMEOUT_NS);
+	if (__builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
+						CPU_RELAX_TIMEOUT_NS) ==
+	    WASM_WAIT_TIMED_OUT)
+		wasm_kernel_next_wait_ms(1);
 	local_irq_restore(flags);
 }
 
