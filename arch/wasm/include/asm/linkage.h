@@ -8,7 +8,7 @@
 		return name(regs);                               \
 	}
 
-#define cond_syscall(x) SYSCALL_ALIAS(x, sys_ni_syscall)
+#define cond_syscall(x) SYSCALL_ALIAS(x, sys_wasm_ni_syscall)
 
 #define _THIS_IP_ (unsigned long)__builtin_return_address(-1)
 

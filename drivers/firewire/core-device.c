@@ -15,7 +15,6 @@
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/list.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/random.h>
@@ -798,12 +797,12 @@ static int read_config_rom(struct fw_device *device, int generation)
 
 	device->max_speed = speed;
 
-	old_rom = device->config_rom;
 	new_rom = kmemdup(rom, length * 4, GFP_KERNEL);
 	if (new_rom == NULL)
 		return -ENOMEM;
 
 	scoped_guard(rwsem_write, &fw_device_rwsem) {
+		old_rom = device->config_rom;
 		device->config_rom = new_rom;
 		device->config_rom_length = length;
 	}
