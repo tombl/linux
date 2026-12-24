@@ -19,6 +19,17 @@ int wasm_call_clone_fn(void *arg)
 }
 
 /*
+ * mm_release() calls this before it wakes whoever waits for @tsk to be done
+ * with the mm: a thread's joiner, or a vfork parent. @tsk runs no more user
+ * code in the mm, but tsk->mm changes only later.
+ */
+void wasm_deactivate_mm(struct task_struct *tsk)
+{
+	/* Pairs with wasm_mm_shared(). */
+	smp_store_release(&task_thread_info(tsk)->mm_released, true);
+}
+
+/*
  * Whether a task other than current runs in @mm. mm_users alone cannot tell:
  * it also counts short-lived references, such as the one a /proc reader
  * takes, which run no code in the memory. Only a task already in @mm can add
@@ -36,14 +47,16 @@ static bool wasm_mm_shared(struct mm_struct *mm)
 	for_each_process_thread(group, task) {
 		struct mm_struct *task_mm = READ_ONCE(task->mm);
 
-		if (task != current && task_mm == mm) {
+		if (task != current && task_mm == mm &&
+		    !smp_load_acquire(&task_thread_info(task)->mm_released)) {
 			shared = true;
 			break;
 		}
 		/*
 		 * As in current_is_single_threaded(): a task that has left
 		 * its mm may have cloned into ours first. Make sure the rest
-		 * of the walk sees that child.
+		 * of the walk sees that child. The acquire above does it for
+		 * a task that is only about to leave.
 		 */
 		if (!task_mm)
 			smp_rmb();

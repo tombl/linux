@@ -434,6 +434,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	WRITE_ONCE(current_thread_info()->context_mm, NULL);
 	/* Either way, the task now owns the memory of its image. */
 	current_thread_info()->borrowed_user_memory = false;
+	current_thread_info()->mm_released = false;
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);

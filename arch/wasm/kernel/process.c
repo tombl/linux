@@ -114,6 +114,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
+	task_thread_info(dst)->mm_released = false;
 	task_thread_info(dst)->exec_preparing = false;
 	return 0;
 }

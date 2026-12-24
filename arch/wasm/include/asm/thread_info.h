@@ -46,6 +46,8 @@ struct thread_info {
 	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
 	 */
 	bool borrowed_user_memory;
+	/* An exit or exec has let go of the mm the task still points to. */
+	bool mm_released;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
 };
@@ -67,6 +69,7 @@ struct thread_info {
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
+		.mm_released = false,                \
 		.exec_preparing = false,             \
 	}
 
