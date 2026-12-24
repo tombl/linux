@@ -18,6 +18,7 @@ struct mm_struct;
 ssize_t wasm_read_args(struct mm_struct *mm, bool env, char __user *buf,
 		       size_t count, loff_t *pos);
 
+struct wasm_chunk;
 struct wasm_exec_args;
 struct wasm_remote_request;
 
@@ -58,6 +59,8 @@ typedef struct {
 
 	/* Immutable after startup. A fork shares the strings until exec. */
 	struct wasm_arg_strings *strings;
+	/* What every thread fills its function table with; NULL before exec. */
+	struct wasm_chunk *program;
 } mm_context_t;
 
 #endif /* !__ASSEMBLY__ */

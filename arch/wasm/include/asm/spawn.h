@@ -10,11 +10,14 @@
 /*
  * A spawn whose result comes from the new worker. From that worker, the host
  * stores status (1 on success, or a negative errno), then raises irq. The
- * layout of the first two fields is part of the spawn_worker import ABI.
+ * layout of the fields up to done is part of the spawn_worker import ABI.
  */
 struct wasm_spawn_wait {
 	s32 status;
 	u32 irq;
+	/* For WASM_USER_MEMORY_EXEC: the limits of the program's memory. */
+	u32 minimum_pages;
+	u32 maximum_pages;
 	struct completion done;
 	struct list_head node;
 };
@@ -22,6 +25,7 @@ struct wasm_spawn_wait {
 void wasm_wait_for_spawns(void);
 
 int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
-			   size_t name_len, enum wasm_user_memory user_memory);
+			   size_t name_len, enum wasm_user_memory user_memory,
+			   struct wasm_spawn_wait *wait);
 
 #endif
