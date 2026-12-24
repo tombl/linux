@@ -19,11 +19,12 @@
 #define _ASM_WASM_MCS_SPINLOCK_H
 
 #include <asm/barrier.h>
+#include <asm/wasm_imports.h>
 
 static __always_inline void wasm_mcs_spin_lock_contended(int *locked)
 {
 	while (!smp_load_acquire(locked))
-		__builtin_wasm_memory_atomic_wait32(locked, 0, -1);
+		wasm_wait_briefly(locked, 0);
 }
 
 static __always_inline void wasm_mcs_spin_unlock_contended(int *locked)

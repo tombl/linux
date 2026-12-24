@@ -157,8 +157,7 @@ void exit_thread(struct task_struct *tsk)
 	atomic_set(&info->running_cpu, WASM_CPU_CANCELLED);
 	__builtin_wasm_memory_atomic_notify(&info->running_cpu.counter, 1);
 	while (atomic_read_acquire(&args->state) != BOOTSTRAP_RELEASED)
-		__builtin_wasm_memory_atomic_wait32(&args->state.counter,
-						    BOOTSTRAP_STARTED, -1);
+		wasm_wait_briefly(&args->state.counter, BOOTSTRAP_STARTED);
 	kfree(args);
 }
 
