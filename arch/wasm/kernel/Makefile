@@ -6,6 +6,7 @@ obj-y += \
 	early_printk.o \
 	fork.o \
 	globals.o \
+	head.o \
 	idle.o \
 	irq.o \
 	process.o \

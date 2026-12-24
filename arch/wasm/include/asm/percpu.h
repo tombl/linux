@@ -1,10 +1,18 @@
 #ifndef _WASM_PERCPU_H
 #define _WASM_PERCPU_H
 
-#define arch_remap_percpu_ptr(ptr) __percpu_section_remap(ptr)
-
 #include <asm-generic/percpu.h>
 
-void *__percpu_section_remap(const void __percpu *addr);
+/*
+ * The generic code sorts per-cpu variables into several sections, which a
+ * linker script then gathers into one. wasm-ld has no linker scripts, so put
+ * them all in one section to begin with: a variable's place in a cpu's copy
+ * is then its link-time address plus a constant, as everywhere else. Each
+ * variable still carries its own alignment.
+ */
+#undef __PCPU_ATTRS
+#define __PCPU_ATTRS(sec)						\
+	__percpu __attribute__((section(PER_CPU_BASE_SECTION)))		\
+	PER_CPU_ATTRIBUTES
 
 #endif

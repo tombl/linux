@@ -39,37 +39,11 @@ void *__per_cpu_load, *__per_cpu_start, *__per_cpu_end;
 const struct obs_kernel_param *__setup_start, *__setup_end;
 void *__start_once, *__end_once;
 
-struct section {
-	void *start, *end;
-	u64 size;
-};
-
-struct section_mapping {
-	void *start, *end, *mapped;
-};
-
-static struct section_mapping percpu_sections[5];
-
-void *__percpu_section_remap(const void __percpu *addr)
-{
-	for (int i = 0; i < ARRAY_SIZE(percpu_sections); i++) {
-		struct section_mapping *map = &percpu_sections[i];
-
-		if (map->start <= addr && addr < map->end)
-			return map->mapped + (addr - map->start);
-	}
-
-	return (void *)addr;
-}
-
 void __init init_sections(unsigned long node)
 {
 	const __be32 *prop;
-	u64 base, _, percpu_total_size;
+	u64 base, _;
 	int len;
-	void *here;
-	struct section percpu_first, percpu_page_aligned, percpu_read_mostly,
-		percpu, percpu_shared_aligned;
 
 #define SECTION(name, start, size, end)                             \
 	prop = of_get_flat_dt_prop(node, name, &len);               \
@@ -83,9 +57,6 @@ void __init init_sections(unsigned long node)
 		size = 0;                                           \
 		end = 0;                                            \
 	}
-
-#define SECTION_STRUCT(name, section) \
-	SECTION(name, section.start, section.size, section.end)
 
 	/* Keep in sync with %keep in arch/wasm/scripts/sections.pl. */
 
@@ -113,53 +84,8 @@ void __init init_sections(unsigned long node)
 	SECTION(".con_initcall.init",	__con_initcall_start,	_,	__con_initcall_end);
 	SECTION(".init.setup",		__setup_start,		_,	__setup_end);
 	SECTION(".data.once",		__start_once,		_,	__end_once);
+	SECTION(".data..percpu",	__per_cpu_start,	_,	__per_cpu_end);
 
-	SECTION_STRUCT(".data..percpu..first",		percpu_first);
-	SECTION_STRUCT(".data..percpu..page_aligned",	percpu_page_aligned);
-	SECTION_STRUCT(".data..percpu..read_mostly",	percpu_read_mostly);
-	SECTION_STRUCT(".data..percpu",			percpu);
-	SECTION_STRUCT(".data..percpu..shared_aligned",	percpu_shared_aligned);
-
-	percpu_first.size = ALIGN(percpu_first.size, PAGE_SIZE);
-	percpu_page_aligned.size = ALIGN(percpu_page_aligned.size, L1_CACHE_BYTES);
-	percpu_read_mostly.size = ALIGN(percpu_read_mostly.size, L1_CACHE_BYTES);
-
-	percpu_total_size = percpu_first.size + percpu_page_aligned.size +
-		     percpu_read_mostly.size + percpu.size +
-		     percpu_shared_aligned.size;
-
-	__per_cpu_start = memblock_alloc(percpu_total_size, PAGE_SIZE);
+	/* pcpu_embed_first_chunk() copies the initial values from here. */
 	__per_cpu_load = __per_cpu_start;
-	__per_cpu_end = __per_cpu_start + percpu_total_size;
-
-	here = __per_cpu_start;
-
-	memcpy(here, percpu_first.start, percpu_first.size);
-	percpu_sections[0].start = percpu_first.start;
-	percpu_sections[0].end = percpu_first.end;
-	percpu_sections[0].mapped = here;
-	here += percpu_first.size;
-
-	memcpy(here, percpu_page_aligned.start, percpu_page_aligned.size);
-	percpu_sections[1].start = percpu_page_aligned.start;
-	percpu_sections[1].end = percpu_page_aligned.end;
-	percpu_sections[1].mapped = here;
-	here += percpu_page_aligned.size;
-
-	memcpy(here, percpu_read_mostly.start, percpu_read_mostly.size);
-	percpu_sections[2].start = percpu_read_mostly.start;
-	percpu_sections[2].end = percpu_read_mostly.end;
-	percpu_sections[2].mapped = here;
-	here += percpu_read_mostly.size;
-
-	memcpy(here, percpu.start, percpu.size);
-	percpu_sections[3].start = percpu.start;
-	percpu_sections[3].end = percpu.end;
-	percpu_sections[3].mapped = here;
-	here += percpu.size;
-
-	memcpy(here, percpu_shared_aligned.start, percpu_shared_aligned.size);
-	percpu_sections[4].start = percpu_shared_aligned.start;
-	percpu_sections[4].end = percpu_shared_aligned.end;
-	percpu_sections[4].mapped = here;
 }

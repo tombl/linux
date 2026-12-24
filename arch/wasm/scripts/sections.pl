@@ -24,11 +24,7 @@ my %keep = map { $_ => 1 } qw(
     .init.setup
     .data.once
 
-    .data..percpu..first
-    .data..percpu..page_aligned
-    .data..percpu..read_mostly
     .data..percpu
-    .data..percpu..shared_aligned
 );
 
 while (<>) {

@@ -38,4 +38,5 @@ arch/s390/kernel/head64.o
 arch/sh/kernel/head_32.o
 arch/sparc/kernel/head_32.o
 arch/sparc/kernel/head_64.o
+arch/wasm/kernel/head.o
 arch/xtensa/kernel/head.o
