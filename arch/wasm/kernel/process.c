@@ -8,6 +8,8 @@
 #include <linux/cred.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
+#include <linux/kthread.h>
+#include <linux/percpu.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/task.h>
@@ -178,6 +180,9 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->image_cred = NULL;
 	task_thread_info(dst)->exec_preparing = false;
 	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
+	task_thread_info(dst)->start_fn = NULL;
+	task_thread_info(dst)->stack_cpu = -1;
+	task_thread_info(dst)->kthread_reporting = false;
 	return 0;
 }
 
@@ -203,6 +208,169 @@ static void __noreturn run_user(void)
 	do_group_exit(SIGSEGV);
 }
 
+/*
+ * A worker costs its engine megabytes, and a suspended wasm stack kilobytes.
+ * Threads bound to one cpu never run at the same time, so the worker that runs
+ * the cpu's idle task runs them all, each on a stack of its own. A thread that
+ * can move between cpus needs its own worker: a stack cannot leave its worker,
+ * and two cpus cannot share one.
+ *
+ * A kthread runs first to report to its creator, which may then bind it to a
+ * cpu, and starts its function when it is next woken. It keeps no stack in
+ * between, so it reports from the worker of whichever cpu it runs on, and only
+ * then is given the place it stays in.
+ */
+bool wasm_cpu_stacks __ro_after_init;
+
+/* The thread that a cpu's worker should run next, once it has none. */
+static DEFINE_PER_CPU(atomic_t, cpu_next_thread);
+
+/*
+ * A per-cpu kthread runs elsewhere while its cpu is offline. It then uses a
+ * worker of its own, which it leaves as it parks.
+ */
+static bool runs_on_cpu_stack(struct task_struct *task, int cpu)
+{
+	return nr_cpu_ids == 1 ||
+	       (kthread_is_per_cpu(task) &&
+		cpumask_equal(task->cpus_ptr, cpumask_of(cpu)));
+}
+
+/*
+ * Called by the cpu's worker with none of its stacks running: the stack
+ * pointer may point to a freed stack, so this must not use it.
+ */
+__attribute__((export_name("next_thread"))) struct task_struct *
+wasm_next_thread(void)
+{
+	atomic_t *next = this_cpu_ptr(&cpu_next_thread);
+	unsigned int waits = 0;
+
+	for (;;) {
+		int task = atomic_xchg(next, 0);
+		s64 wait_ms;
+
+		if (task)
+			return (struct task_struct *)task;
+		wait_ms = wasm_kernel_next_wait_ms(waits++);
+		__builtin_wasm_memory_atomic_wait32(
+			&next->counter, 0,
+			/* timeout: */ wait_ms < 0 ? -1 :
+						     wait_ms * NSEC_PER_MSEC);
+	}
+}
+
+static void noinline_for_stack __noreturn
+start_thread_inner(struct task_struct *task, bool switched)
+{
+	struct thread_info *info = task_thread_info(task);
+	int (*fn)(void *) = info->start_fn;
+	int cpu = atomic_read(&info->running_cpu);
+
+	BUG_ON(cpu < 0 || cpu >= nr_cpu_ids || cpu != info->cpu);
+	set_current_cpu(cpu);
+	/* Pairs with wasm_kthread_cpu_fixed(): stack_cpu is set by now. */
+	smp_store_release(&info->start_fn, NULL);
+
+	if (switched) {
+		struct task_struct *prev = get_current_task_on(cpu);
+
+		set_current_task(task);
+		schedule_tail(prev);
+	} else {
+		set_current_task(task);
+		local_irq_enable();
+		preempt_enable();
+	}
+
+	/* The stack is in this cpu's worker, but the task is not bound to it. */
+	if (info->kthread_reporting)
+		migrate_disable();
+
+	fn(info->start_arg);
+	BUG();
+}
+
+/* Runs a task that holds no stack, after __switch_to() gave it a cpu. */
+__attribute__((export_name("start_thread"))) void wasm_start_thread(void *arg)
+{
+	struct task_struct *task = arg;
+
+	set_stack_pointer(task_pt_regs(task) - 1);
+	start_thread_inner(task, true);
+}
+
+/* Goes on with a task that left its stack while it was running. */
+static void restart_thread(void *arg)
+{
+	struct task_struct *task = arg;
+
+	set_stack_pointer(task_pt_regs(task) - 1);
+	start_thread_inner(task, false);
+}
+
+static void start_in_worker(struct task_struct *task, void (*entry)(void *))
+{
+	BUG_ON(wasm_kernel_spawn_worker(entry, task, task->comm,
+					strnlen(task->comm, TASK_COMM_LEN),
+					WASM_USER_MEMORY_NONE, NULL));
+}
+
+static int call_restart(void *restart)
+{
+	((void (*)(void))restart)();
+	return 0;
+}
+
+/* See arch_kthread_sleep(). */
+void wasm_kthread_sleep(void (*restart)(void))
+{
+	struct thread_info *info = current_thread_info();
+	bool reporting = info->kthread_reporting;
+
+	if (wasm_cpu_stacks) {
+		/* Have __switch_to() drop this stack. */
+		info->start_arg = restart;
+		info->start_fn = call_restart;
+	}
+	if (reporting) {
+		info->kthread_reporting = false;
+		migrate_enable();
+	}
+	schedule_preempt_disabled();
+
+	/* It was woken before it could sleep, so it still has its stack. */
+	if (reporting && !runs_on_cpu_stack(current, smp_processor_id())) {
+		local_irq_disable();
+		info->stack_cpu = -1;
+		start_in_worker(current, restart_thread);
+		/* The new worker runs the task now, with this cpu. */
+		wasm_kernel_halt_worker();
+	}
+	info->start_fn = NULL;
+}
+
+/*
+ * Whether a sleeping kthread has a stack in its cpu's worker, or gets one there
+ * when it starts, which another cpu may be about to do.
+ */
+bool wasm_kthread_cpu_fixed(struct task_struct *task)
+{
+	struct thread_info *info = task_thread_info(task);
+
+	return kthread_is_per_cpu(task) &&
+	       (smp_load_acquire(&info->start_fn) || info->stack_cpu >= 0);
+}
+
+/* Calls fn(arg), which becomes the cpu's idle task, in the cpu's worker. */
+void wasm_start_cpu(void (*fn)(void *), void *arg)
+{
+	if (wasm_cpu_stacks)
+		wasm_kernel_start_stack(fn, arg);
+	else
+		fn(arg);
+}
+
 struct task_struct *__switch_to(struct task_struct *from,
 				struct task_struct *to)
 {
@@ -210,8 +378,18 @@ struct task_struct *__switch_to(struct task_struct *from,
 	struct thread_info *to_info = task_thread_info(to);
 	struct task_struct *prev;
 	unsigned int waits = 0;
-	int cpu, other_cpu;
+	bool leave = from_info->start_fn;
+	bool start = to_info->start_fn;
+	int cpu, other_cpu, stack_cpu;
 	s64 wait_ms;
+
+	if (start)
+		to_info->stack_cpu = to_info->kthread_reporting ||
+				     runs_on_cpu_stack(to, from_info->cpu) ?
+					     from_info->cpu : -1;
+	/* Read it now: once it has the cpu, the next task may run and exit. */
+	stack_cpu = to_info->stack_cpu;
+	BUG_ON(stack_cpu >= 0 && stack_cpu != from_info->cpu);
 
 	cpu = atomic_xchg(&from_info->running_cpu, WASM_CPU_PARKED);
 	BUG_ON(current != from);
@@ -231,9 +409,18 @@ struct task_struct *__switch_to(struct task_struct *from,
 
 	// wake the other worker:
 	// pr_info("wake cpu=%i task=%p\n", cpu, to);
-	BUG_ON(__builtin_wasm_memory_atomic_notify(
-		       &to_info->running_cpu.counter,
-		       /* at most, wake up: */ 1) > 1);
+	if (stack_cpu >= 0) {
+		atomic_t *next = per_cpu_ptr(&cpu_next_thread, cpu);
+
+		atomic_set(next, (int)to);
+		__builtin_wasm_memory_atomic_notify(&next->counter, 1);
+	} else if (start) {
+		start_in_worker(to, wasm_start_thread);
+	} else {
+		BUG_ON(__builtin_wasm_memory_atomic_notify(
+			       &to_info->running_cpu.counter,
+			       /* at most, wake up: */ 1) > 1);
+	}
 
 	// pr_info("waiting cpu=%i task=%p in switch\n", cpu, from);
 
@@ -244,6 +431,16 @@ struct task_struct *__switch_to(struct task_struct *from,
 	if (wasm_get_thread_done()) {
 		wasm_set_thread_done(false);
 		wasm_kernel_halt_worker();
+	}
+	/* The kthread restarts when it is next woken. */
+	if (leave)
+		wasm_kernel_halt_worker();
+
+	if (from_info->stack_cpu >= 0) {
+		void *sp = get_stack_pointer();
+
+		wasm_kernel_switch_stack(from);
+		set_stack_pointer(sp);
 	}
 
 	/*
@@ -283,7 +480,7 @@ struct task_struct *__switch_to(struct task_struct *from,
 	BUG_ON(cpu >= nr_cpu_ids || cpu != from_info->cpu);
 	set_current_cpu(cpu);
 	prev = get_current_task_on(cpu);
-	set_current_task(current);
+	set_current_task(from);
 	wasm_service_remote_request(from);
 
 	// pr_info("woke up cpu=%i task=%p in switch\n", cpu, from);
@@ -541,6 +738,18 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	// this is probably a bad idea
 	if (args->idle)
 		return 0;
+
+	/*
+	 * __switch_to() finds a kthread its place when it first runs. Those
+	 * that kthreadd creates report to their creator first.
+	 */
+	if (args->kthread && wasm_cpu_stacks) {
+		task_thread_info(p)->start_fn = args->fn;
+		task_thread_info(p)->start_arg = args->fn_arg;
+		task_thread_info(p)->kthread_reporting =
+			current == kthreadd_task;
+		return 0;
+	}
 
 	bootstrap_args =
 		kzalloc(sizeof(struct task_bootstrap_args), GFP_KERNEL);

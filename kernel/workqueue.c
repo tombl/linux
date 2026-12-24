@@ -2822,9 +2822,17 @@ static void worker_attach_to_pool(struct worker *worker,
 	mutex_unlock(&wq_pool_attach_mutex);
 }
 
+/* Whether the architecture keeps a kthread on its CPU. */
+#ifndef arch_kthread_cpu_fixed
+#define arch_kthread_cpu_fixed(task)	false
+#endif
+
 static void unbind_worker(struct worker *worker)
 {
 	lockdep_assert_held(&wq_pool_attach_mutex);
+
+	if (arch_kthread_cpu_fixed(worker->task))
+		return;
 
 	kthread_set_per_cpu(worker->task, -1);
 	if (cpumask_intersects(wq_unbound_cpumask, cpu_active_mask))

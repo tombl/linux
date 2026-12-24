@@ -11,6 +11,12 @@ struct task_struct;
 
 void cpu_relax(void);
 
+void wasm_kthread_sleep(void (*restart)(void));
+#define arch_kthread_sleep(restart)	wasm_kthread_sleep(restart)
+
+bool wasm_kthread_cpu_fixed(struct task_struct *task);
+#define arch_kthread_cpu_fixed(task)	wasm_kthread_cpu_fixed(task)
+
 /* The worker entry point of an exec successor, see process.c. */
 void wasm_exec_entry(void *task);
 

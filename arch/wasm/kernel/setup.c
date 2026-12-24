@@ -1,6 +1,7 @@
 #include <asm/bug.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
+#include <asm/switch_to.h>
 #include <linux/initrd.h>
 #include <linux/libfdt.h>
 #include <linux/memblock.h>
@@ -24,7 +25,13 @@ static void do_start_kernel(void *unused)
 {
 	set_current_cpu(0);
 	set_current_task(&init_task);
+	current_thread_info()->stack_cpu = wasm_cpu_stacks ? 0 : -1;
 	start_kernel();
+}
+
+static void start_boot_cpu(void *unused)
+{
+	wasm_start_cpu(do_start_kernel, NULL);
 }
 
 static void *__init load_devicetree(size_t *size)
@@ -119,6 +126,10 @@ __attribute__((export_name("boot"))) void __init _start(void)
 	load_builtin_initramfs();
 	load_initrd();
 
+	node = fdt_path_offset(devicetree, "/chosen");
+	wasm_cpu_stacks = node >= 0 &&
+		fdt_getprop(devicetree, node, "stack-switching", NULL);
+
 	node = fdt_path_offset(devicetree, "/chosen/sections");
 	if (node < 0)
 		__builtin_trap();
@@ -131,7 +142,7 @@ __attribute__((export_name("boot"))) void __init _start(void)
 	set_current_cpu(-2); // -1 is reserved for unscheduled tasks
 	set_current_task(NULL);
 
-	wasm_kernel_spawn_worker(do_start_kernel, NULL, "boot", sizeof "boot" - 1,
+	wasm_kernel_spawn_worker(start_boot_cpu, NULL, "boot", sizeof "boot" - 1,
 				 WASM_USER_MEMORY_NONE, NULL);
 }
 

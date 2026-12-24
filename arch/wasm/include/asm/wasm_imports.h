@@ -3,6 +3,8 @@
 
 #include <linux/types.h>
 
+struct task_struct;
+
 #define wasm_import(ns, name)                                   \
 	__attribute__((import_module(#ns), import_name(#name))) \
 	wasm_##ns##_##name
@@ -18,6 +20,16 @@ size_t wasm_import(boot, get_initrd)(char *buf, size_t size);
 
 void wasm_import(kernel, breakpoint)(void);
 void wasm_import(kernel, halt_worker)(void);
+
+/*
+ * Calls fn(arg) on a new wasm stack, and returns once it first switches away
+ * with switch_stack(). From then on the worker belongs to the stacks: it asks
+ * next_thread() which thread to run, and resumes the thread's stack, or calls
+ * start_thread() on a new one if the thread has none.
+ */
+void wasm_import(kernel, start_stack)(void (*fn)(void *), void *arg);
+/* Suspends this stack until next_thread() returns task. */
+void wasm_import(kernel, switch_stack)(struct task_struct *task);
 
 /*
  * Whole-machine lifecycle event. CLEAN is a power-off or halt, and REBOOT

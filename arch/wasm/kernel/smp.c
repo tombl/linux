@@ -1,6 +1,7 @@
 #include <asm/globals.h>
 #include <asm/sysmem.h>
 #include <asm/wasm_imports.h>
+#include <asm/switch_to.h>
 #include <linux/cpu.h>
 #include <linux/cpuhotplug.h>
 #include <linux/interrupt.h>
@@ -17,6 +18,7 @@ static void noinline_for_stack secondary_entry_inner(struct task_struct *idle)
 	set_current_cpu(cpu);
 	set_current_task(idle);
 	atomic_set(&current_thread_info()->running_cpu, cpu);
+	current_thread_info()->stack_cpu = wasm_cpu_stacks ? cpu : -1;
 
 	BUG_ON(cpu_online(cpu));
 
@@ -38,10 +40,15 @@ static void noinline_for_stack secondary_entry_inner(struct task_struct *idle)
 	BUG(); // should never get here
 }
 
-static void secondary_entry(void *idle)
+static void secondary_stack_entry(void *idle)
 {
 	set_stack_pointer(task_pt_regs(((struct task_struct *)idle)) - 1);
 	secondary_entry_inner(idle);
+}
+
+static void secondary_entry(void *idle)
+{
+	wasm_start_cpu(secondary_stack_entry, idle);
 }
 
 /*
