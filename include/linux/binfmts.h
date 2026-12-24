@@ -21,7 +21,9 @@ struct linux_binprm {
 	unsigned long vma_pages;
 	unsigned long argmin; /* rlimit marker for copy_strings() */
 #else
-# define MAX_ARG_PAGES	32
+# ifndef MAX_ARG_PAGES
+#  define MAX_ARG_PAGES	32
+# endif
 	struct page *page[MAX_ARG_PAGES];
 #endif
 	struct mm_struct *mm;

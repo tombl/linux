@@ -111,11 +111,11 @@ unsigned long task_statm(struct mm_struct *mm,
 	}
 
 	*text = (PAGE_ALIGN(mm->end_code) - (mm->start_code & PAGE_MASK))
-		>> PAGE_SHIFT;
+		>> USER_PAGE_SHIFT;
 	*data = (PAGE_ALIGN(mm->start_stack) - (mm->start_data & PAGE_MASK))
-		>> PAGE_SHIFT;
+		>> USER_PAGE_SHIFT;
 	mmap_read_unlock(mm);
-	size >>= PAGE_SHIFT;
+	size >>= USER_PAGE_SHIFT;
 	size += *text + *data;
 	*resident = size;
 	return size;
