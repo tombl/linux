@@ -18,3 +18,10 @@ void show_stack(struct task_struct *task, unsigned long *sp, const char *loglvl)
 	printk("%s%s", loglvl, trace);
 	kfree(trace);
 }
+
+void __noreturn wasm_bug(const char *file, int line, const char *func)
+{
+	pr_crit("BUG: failure at %s:%d/%s()!\n", file, line, func);
+	wasm_kernel_breakpoint();
+	__builtin_trap();
+}
