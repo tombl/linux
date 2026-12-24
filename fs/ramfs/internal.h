@@ -8,6 +8,8 @@
 
 extern const struct inode_operations ramfs_file_inode_operations;
 
+int ramfs_charge_folio(struct inode *inode, struct folio *folio, bool force);
+
 #ifdef CONFIG_RAMFS_XATTR
 ssize_t ramfs_listxattr(struct dentry *dentry, char *buffer, size_t size);
 #else
