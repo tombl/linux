@@ -26,6 +26,7 @@ config WASM
 	select OF_IRQ
 	select HAVE_PAGE_SIZE_64KB
 	select SMP
+	select SPARSE_IRQ
 	select THREAD_INFO_IN_TASK
 
 config CMDLINE
