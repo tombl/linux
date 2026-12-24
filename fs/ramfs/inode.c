@@ -166,7 +166,7 @@ static int ramfs_xattr_handler_get(const struct xattr_handler *handler,
 }
 
 static int ramfs_xattr_handler_set(const struct xattr_handler *handler,
-				   struct mnt_idmap *idmap,
+				   const struct mnt_idmap *idmap,
 				   struct dentry *unused, struct inode *inode,
 				   const char *name, const void *value,
 				   size_t size, int flags)
@@ -353,7 +353,7 @@ out:
 	return finish_open_simple(file, error);
 }
 
-static int ramfs_whiteout(struct mnt_idmap *idmap,
+static int ramfs_whiteout(const struct mnt_idmap *idmap,
 			  struct inode *old_dir, struct dentry *old_dentry)
 {
 	struct dentry *whiteout;
@@ -368,7 +368,7 @@ static int ramfs_whiteout(struct mnt_idmap *idmap,
 	return error;
 }
 
-static int ramfs_rename2(struct mnt_idmap *idmap,
+static int ramfs_rename2(const struct mnt_idmap *idmap,
 			 struct inode *old_dir, struct dentry *old_dentry,
 			 struct inode *new_dir, struct dentry *new_dentry,
 			 unsigned int flags)
