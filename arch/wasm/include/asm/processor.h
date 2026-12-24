@@ -6,8 +6,12 @@
 #include <asm/globals.h>
 #include <asm/thread_info.h>
 #include <asm/wasm_imports.h>
+#include <linux/sizes.h>
 
 struct task_struct;
+
+/* Room for the 256 KiB of arguments that binfmt_wasm.c accepts. */
+#define MAX_ARG_PAGES (SZ_256K / PAGE_SIZE)
 
 void cpu_relax(void);
 

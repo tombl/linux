@@ -6,8 +6,9 @@
 
 static DEFINE_RAW_SPINLOCK(memory_grow_lock);
 
-static void materialize_memory(unsigned long desired)
+static void materialize_memory(phys_addr_t end)
 {
+	unsigned long desired = (end + WASM_PAGE_SIZE - 1) >> WASM_PAGE_SHIFT;
 	unsigned long flags, current_pages, target;
 	long previous;
 
@@ -29,7 +30,8 @@ static void materialize_memory(unsigned long desired)
 		 * kernel uses them. If the engine cannot provide that much,
 		 * settle for the request itself.
 		 */
-		target = max(desired, min(2 * current_pages, max_pfn));
+		target = max(desired, min(2 * current_pages,
+				      max_pfn >> (WASM_PAGE_SHIFT - PAGE_SHIFT)));
 		previous = __builtin_wasm_memory_grow(0, target - current_pages);
 		if (previous < 0 && target != desired)
 			previous = __builtin_wasm_memory_grow(0, desired - current_pages);
@@ -42,10 +44,10 @@ static void materialize_memory(unsigned long desired)
 
 void __init arch_memblock_materialize(phys_addr_t base, phys_addr_t size)
 {
-	materialize_memory(PFN_UP(base + size));
+	materialize_memory(base + size);
 }
 
 void arch_alloc_page(struct page *page, int order)
 {
-	materialize_memory(page_to_pfn(page) + (1UL << order));
+	materialize_memory(PFN_PHYS(page_to_pfn(page) + (1UL << order)));
 }
