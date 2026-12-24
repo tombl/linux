@@ -679,7 +679,7 @@ static int gpiochip_set_names(struct gpio_chip *chip)
 		return 0;
 	}
 
-	names = kcalloc(count, sizeof(*names), GFP_KERNEL);
+	names = kzalloc_objs(*names, count);
 	if (!names)
 		return -ENOMEM;
 
@@ -765,7 +765,7 @@ static int gpiochip_apply_reserved_ranges(struct gpio_chip *gc)
 	if (size == 0)
 		return 0;
 
-	ranges = kmalloc_array(size, sizeof(*ranges), GFP_KERNEL);
+	ranges = kmalloc_objs(*ranges, size);
 	if (!ranges)
 		return -ENOMEM;
 
@@ -2493,6 +2493,27 @@ int gpiochip_generic_config(struct gpio_chip *gc, unsigned int offset,
 	return pinctrl_gpio_set_config(gc, offset, config);
 }
 EXPORT_SYMBOL_GPL(gpiochip_generic_config);
+
+/**
+ * gpiochip_generic_get_config() - read back the configuration of a pin
+ * @gc: the gpiochip owning the GPIO
+ * @offset: the offset of the GPIO to query
+ * @config: the packed parameter to query, replaced by its bare argument
+ *
+ * Returns:
+ * 0 on success, or negative errno on failure.
+ */
+int gpiochip_generic_get_config(struct gpio_chip *gc, unsigned int offset,
+				unsigned long *config)
+{
+#ifdef CONFIG_PINCTRL
+	if (list_empty(&gc->gpiodev->pin_ranges))
+		return -ENOTSUPP;
+#endif
+
+	return pinctrl_gpio_get_config(gc, offset, config);
+}
+EXPORT_SYMBOL_GPL(gpiochip_generic_get_config);
 
 #ifdef CONFIG_PINCTRL
 
