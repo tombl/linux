@@ -6,6 +6,7 @@
 #include <linux/types.h>
 
 #include <asm/barrier.h>
+#include <asm/wasm_imports.h>
 
 static __always_inline u32 wasm_lock_load(const u32 *word)
 {
@@ -14,7 +15,7 @@ static __always_inline u32 wasm_lock_load(const u32 *word)
 
 static __always_inline void wasm_lock_wait(u32 *word, u32 value)
 {
-	__builtin_wasm_memory_atomic_wait32((int *)word, value, -1);
+	wasm_wait_briefly((int *)word, value);
 }
 
 static __always_inline void wasm_lock_wake_all(u32 *word)
