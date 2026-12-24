@@ -49,6 +49,18 @@ static inline unsigned long long wasm_kernel_get_now_nsec(void)
 	return (unsigned long long)wasm_kernel_get_now_usec() * 1000;
 }
 
+/*
+ * How long a worker that is about to sleep may wait before it asks again, in
+ * ms, or -1 for as long as it likes. waits counts the timed waits it has done
+ * since it last had work.
+ *
+ * WebKit needs this. It collects garbage with threads that all workers share,
+ * and a worker that sleeps in the middle of its own collection keeps them, so
+ * that a collection which another worker or the page waits for never ends. The
+ * host uses these calls to let the worker's collection finish.
+ */
+int wasm_import(kernel, next_wait_ms)(unsigned int waits);
+
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 
 enum wasm_user_memory {
