@@ -5871,7 +5871,7 @@ static int init_rescuer(struct workqueue_struct *wq)
 	else
 		kthread_bind_mask(rescuer->task, cpu_possible_mask);
 
-	wake_up_process(rescuer->task);
+	/* Left asleep: the first mayday starts it. */
 
 	return 0;
 }
@@ -6208,8 +6208,20 @@ void destroy_workqueue(struct workqueue_struct *wq)
 
 	/* kill rescuer, if sanity checks fail, leave it w/o rescuer */
 	if (wq->rescuer) {
-		/* rescuer will empty maydays list before exiting */
+		/*
+		 * The rescuer empties the maydays list before exiting, unless
+		 * it is stopped before its first mayday gets it to run.
+		 */
 		kthread_stop(wq->rescuer->task);
+		raw_spin_lock_irq(&wq_mayday_lock);
+		while ((pwq = list_first_entry_or_null(&wq->maydays,
+					struct pool_workqueue, mayday_node))) {
+			list_del_init(&pwq->mayday_node);
+			raw_spin_unlock_irq(&wq_mayday_lock);
+			put_pwq_unlocked(pwq);
+			raw_spin_lock_irq(&wq_mayday_lock);
+		}
+		raw_spin_unlock_irq(&wq_mayday_lock);
 		kfree(wq->rescuer);
 		wq->rescuer = NULL;
 	}
