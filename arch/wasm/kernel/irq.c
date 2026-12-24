@@ -2,6 +2,7 @@
 #include <asm/smp.h>
 #include <asm/timer.h>
 #include <asm/timex.h>
+#include <asm/user_mode.h>
 #include <linux/cpu.h>
 #include <linux/bitops.h>
 #include <linux/hardirq.h>
@@ -57,6 +58,13 @@ static bool unpend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
  * deadline passes, even if the thread wakes up late.
  */
 #define TIMER_DUE_LEAD_NS	(500 * NSEC_PER_USEC)
+
+/*
+ * A cpu that has ignored its deadline for this long is in user code that makes
+ * no system calls. Its interrupts then take another worker, see user_mode.c,
+ * so they come at a fraction of the tick's rate.
+ */
+#define TIMER_OVERDUE_NS	(100 * NSEC_PER_MSEC)
 
 /* Bumped on every new deadline; the timer thread sleeps on it. */
 static atomic_t timer_seq;
@@ -171,14 +179,24 @@ static void noinline_for_stack timer_thread_loop(void)
 			atomic64_t *timer = per_cpu_ptr(&timer_deadline_ns, cpu);
 			u64 deadline = atomic64_read(timer);
 
-			if (!deadline || deadline & TIMER_DUE)
+			if (!deadline)
 				continue;
-			if ((s64)(deadline - TIMER_DUE_LEAD_NS - now) <= 0)
+			if (!(deadline & TIMER_DUE)) {
+				if ((s64)(deadline - TIMER_DUE_LEAD_NS - now) > 0) {
+					wake = min(wake, deadline);
+					continue;
+				}
 				/* fails if the cpu armed a new deadline meanwhile */
 				atomic64_cmpxchg(timer, deadline,
 						 deadline | TIMER_DUE);
-			else
-				wake = min(wake, deadline);
+			}
+
+			deadline = (deadline & ~TIMER_DUE) + TIMER_OVERDUE_NS;
+			if ((s64)(deadline - TIMER_DUE_LEAD_NS - now) <= 0) {
+				wasm_interrupt_user(cpu);
+				deadline = now + TIMER_OVERDUE_NS;
+			}
+			wake = min(wake, deadline);
 		}
 
 		atomic64_set(&timer_wake, wake);
@@ -291,12 +309,11 @@ trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 }
 
 /*
- * The kernel never preempts user code, so a cpu running it takes an irq only
- * at its next kernel entry, which a compute-bound process can put off for
- * seconds. An irq that any cpu can serve goes to an idle cpu instead of a busy
- * target. With none idle, some may still be in the kernel, about to go idle or
- * to run something else, so the irq is left to the first cpu that enables irqs
- * or goes idle rather than to one that may be computing.
+ * A cpu that runs user code takes an irq only at its next kernel entry, or
+ * after TIMER_OVERDUE_NS. An irq that any cpu can serve goes to an idle cpu
+ * instead of a busy target. With none idle, some may still be in the kernel,
+ * about to go idle or to run something else, so the irq is left to the first
+ * cpu that enables irqs or goes idle rather than to one that may be computing.
  */
 void wasm_irq_prefer_idle_cpu(unsigned int irq)
 {

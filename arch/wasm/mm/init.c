@@ -39,7 +39,8 @@ static void set_user_pages(struct mm_struct *mm, long pages)
  */
 void wasm_account_user_memory(void)
 {
-	if (current->mm && !(current->flags & PF_KTHREAD))
+	if (current->mm && !(current->flags & PF_KTHREAD) &&
+	    !test_thread_flag(TIF_USER_BORROWED))
 		set_user_pages(current->mm, wasm_user_memory_size());
 }
 

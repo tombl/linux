@@ -1,4 +1,6 @@
+#include <asm/globals.h>
 #include <asm/remote_vm.h>
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -48,6 +50,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	 * the temporary mask of an interrupted sigsuspend, ppoll or pselect.
 	 */
 	sigset_t saved_mask = *sigmask_to_save();
+	void *saved_user_sp = ti->user_sp;
 	int result;
 
 	/*
@@ -67,18 +70,24 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	exit_to_user_mode();
 	local_irq_enable();
 
+	ti->user_sp = get_stack_pointer();
 	if (sa->sa_flags & SA_SIGINFO) {
 		const kernel_siginfo_t *previous = ti->active_siginfo;
 
 		ti->active_siginfo = &ksig->info;
+		wasm_enter_user(ti);
 		result = wasm_user_call_siginfo_handler(
 			(uintptr_t)sa->sa_restorer, (uintptr_t)sa->sa_handler,
 			ksig->sig);
+		wasm_enter_kernel(ti);
 		ti->active_siginfo = previous;
 	} else {
+		wasm_enter_user(ti);
 		result = wasm_user_call_signal_handler(
 			(uintptr_t)sa->sa_handler, ksig->sig);
+		wasm_enter_kernel(ti);
 	}
+	ti->user_sp = saved_user_sp;
 
 	local_irq_disable();
 	enter_from_user_mode(regs);
@@ -123,18 +132,17 @@ void wasm_finish_handler_escape(void)
 __attribute__((export_name("copy_siginfo"))) int
 wasm_copy_active_siginfo(siginfo_t __user *to)
 {
-	const kernel_siginfo_t *info = current_thread_info()->active_siginfo;
+	struct thread_info *ti = current_thread_info();
+	int ret;
 
 	/* As for syscalls, see wasm_syscall(). */
-	if (unlikely(current_thread_info()->exec_preparing))
+	if (unlikely(ti->exec_preparing))
 		return -ENOSYS;
-	return info ? copy_siginfo_to_user(to, info) : -EINVAL;
-}
-
-__attribute__((export_name("clear_siginfo"))) void
-wasm_clear_active_siginfo(void)
-{
-	current_thread_info()->active_siginfo = NULL;
+	wasm_enter_kernel(ti);
+	ret = ti->active_siginfo ?
+		copy_siginfo_to_user(to, ti->active_siginfo) : -EINVAL;
+	wasm_enter_user(ti);
+	return ret;
 }
 
 void arch_do_signal_or_restart(struct pt_regs *regs)
