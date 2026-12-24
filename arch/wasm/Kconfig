@@ -24,7 +24,7 @@ config WASM
 	select OF
 	select OF_EARLY_FLATTREE
 	select OF_IRQ
-	select HAVE_PAGE_SIZE_64KB
+	select HAVE_PAGE_SIZE_4KB
 	select SMP
 	select THREAD_INFO_IN_TASK
 
@@ -45,6 +45,12 @@ config NR_CPUS
 	int
 	default 1 if !SMP
 	default 64 if SMP
+
+# Without an MMU, large kernel buffers are single allocations, so allow up to
+# 64 MiB.
+config ARCH_FORCE_MAX_ORDER
+	int
+	default 14
 
 config HZ
 	int
