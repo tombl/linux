@@ -46,6 +46,13 @@ config NR_CPUS
 	default 1 if !SMP
 	default 64 if SMP
 
+# See arch/wasm/mm/init.c.
+config UNACCEPTED_MEMORY
+	def_bool y
+
+config UNACCEPTED_MEMMAP
+	def_bool y
+
 # Without an MMU, large kernel buffers are single allocations, so allow up to
 # 64 MiB.
 config ARCH_FORCE_MAX_ORDER
