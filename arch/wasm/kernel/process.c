@@ -166,7 +166,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	*dst = *src;
 	atomic_set(&task_thread_info(dst)->running_cpu, WASM_CPU_PARKED);
-	task_thread_info(dst)->context_mm = NULL;
 	task_thread_info(dst)->released_mm = NULL;
 	task_thread_info(dst)->active_siginfo = NULL;
 	task_thread_info(dst)->handler_escaped = 0;
@@ -215,17 +214,9 @@ struct task_struct *__switch_to(struct task_struct *from,
 	BUG_ON(current != from);
 	BUG_ON(cpu < 0 || cpu != get_current_cpu());
 
-	/*
-	 * Give the current cpu to the new worker. A remote request may have
-	 * changed PARKED to REMOTE_WAKE concurrently; either negative state is
-	 * unscheduled and may receive the cpu. If this consumes REMOTE_WAKE,
-	 * the worker services the still-published request after waking.
-	 */
-	do {
-		other_cpu = atomic_read(&to_info->running_cpu);
-		BUG_ON(other_cpu >= 0);
-	} while (atomic_cmpxchg(&to_info->running_cpu, other_cpu, cpu) !=
-		 other_cpu);
+	/* give the current cpu to the new worker */
+	other_cpu = atomic_cmpxchg(&to_info->running_cpu, WASM_CPU_PARKED, cpu);
+	BUG_ON(other_cpu != WASM_CPU_PARKED);
 
 	// wake the other worker:
 	// pr_info("wake cpu=%i task=%p\n", cpu, to);
@@ -244,30 +235,11 @@ struct task_struct *__switch_to(struct task_struct *from,
 		wasm_kernel_halt_worker();
 	}
 
-	/*
-	 * This task no longer owns a logical CPU. Service after publishing the
-	 * parked state so a concurrent requester either sees its request here
-	 * or changes the waited-on value to REMOTE_WAKE below.
-	 */
-	wasm_service_remote_request(from);
-
 	// sleep this worker:
 	for (;;) {
 		cpu = atomic_read(&from_info->running_cpu);
 		if (cpu >= 0)
 			break;
-		if (cpu == WASM_CPU_REMOTE_WAKE) {
-			/*
-			 * Acknowledge before servicing. Clearing afterward could
-			 * erase the kick belonging to a newly-published request.
-			 */
-			if (atomic_cmpxchg(&from_info->running_cpu,
-					   WASM_CPU_REMOTE_WAKE,
-					   WASM_CPU_PARKED) ==
-			    WASM_CPU_REMOTE_WAKE)
-				wasm_service_remote_request(from);
-			continue;
-		}
 
 		BUG_ON(cpu != WASM_CPU_PARKED);
 		__builtin_wasm_memory_atomic_wait32(
@@ -280,7 +252,6 @@ struct task_struct *__switch_to(struct task_struct *from,
 	set_current_cpu(cpu);
 	prev = get_current_task_on(cpu);
 	set_current_task(current);
-	wasm_service_remote_request(from);
 
 	// pr_info("woke up cpu=%i task=%p in switch\n", cpu, from);
 
@@ -308,14 +279,6 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 			break;
 		if (cpu == WASM_CPU_CANCELLED)
 			return;
-		if (cpu == WASM_CPU_REMOTE_WAKE) {
-			if (atomic_cmpxchg(&info->running_cpu,
-					   WASM_CPU_REMOTE_WAKE,
-					   WASM_CPU_PARKED) ==
-			    WASM_CPU_REMOTE_WAKE)
-				wasm_service_remote_request(task);
-			continue;
-		}
 
 		BUG_ON(cpu != WASM_CPU_PARKED);
 		ret = __builtin_wasm_memory_atomic_wait32(
@@ -332,7 +295,6 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 
 	prev = get_current_task_on(raw_smp_processor_id());
 	set_current_task(task);
-	wasm_service_remote_request(task);
 
 	/* Only exit_thread() clears it, for a task that never gets a cpu. */
 	spawner = args->spawner;
@@ -410,9 +372,7 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	info->exec_handoff = false;
 	/* A signal handler that called execve was abandoned with the old image. */
 	info->active_siginfo = NULL;
-	/* Remote access can reach the new image through this worker now. */
-	WRITE_ONCE(info->context_mm, task->mm);
-	wasm_service_remote_request(task);
+	wasm_share_memory();
 
 	syscall_exit_to_user_mode(regs);
 	regs->user_mode = 1;
@@ -548,8 +508,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (args->fn == wasm_call_clone_fn)
 		user_memory = args->flags & CLONE_VM ?
 			WASM_USER_MEMORY_SHARE : WASM_USER_MEMORY_COPY;
-	if (user_memory != WASM_USER_MEMORY_NONE)
-		task_thread_info(p)->context_mm = p->mm;
 	/*
 	 * A thread's exec ends the other threads, which leaves this worker the
 	 * only user of the memory; another process sharing it lives on.
@@ -560,14 +518,13 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 	/*
 	 * A copy must not race a foreign write, such as a ptrace poke, into the
-	 * memory being snapshotted. Holding the mm's remote-access mutex keeps
-	 * any request from being published until the copy is complete.
+	 * memory being snapshotted.
 	 */
 	if (user_memory == WASM_USER_MEMORY_COPY) {
-		mutex_lock(&current->mm->context.remote.mutex);
+		down_write(&current->mm->context.memory_lock);
 		ret = wasm_spawn_worker_wait(&task_entry, bootstrap_args, name,
 					     name_len, user_memory);
-		mutex_unlock(&current->mm->context.remote.mutex);
+		up_write(&current->mm->context.memory_lock);
 	} else {
 		/* Counted until the task runs or its fork fails. */
 		bootstrap_args->spawner = get_task_struct(current);

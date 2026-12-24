@@ -1,7 +1,6 @@
 #include <linux/entry-common.h>
 #include <linux/rcupdate.h>
 #include <linux/syscalls.h>
-#include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/timer.h>
 #include <asm/wasm_imports.h>
@@ -61,7 +60,6 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		regs->user_mode = 1;
 		wasm_timer_check();
 		regs->user_mode = 0;
-		wasm_service_remote_request(current);
 
 		if (nr < 0 || nr >= ARRAY_SIZE(syscall_table))
 			regs->syscall_return = -ENOSYS;

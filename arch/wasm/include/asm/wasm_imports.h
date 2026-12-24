@@ -92,6 +92,17 @@ void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 void wasm_import(kernel, exec_cache_drop)(u32 handle);
 
 /*
+ * The memory of an mm, which the page holds under handle from the worker's
+ * user_share_memory() until drop_memory(). copy_memory() asks the page to copy
+ * len bytes between it and buf. The page sets *done to 1 plus the number of
+ * bytes it copied, and notifies it.
+ */
+void wasm_import(user, share_memory)(u32 handle);
+void wasm_import(kernel, drop_memory)(u32 handle);
+void wasm_import(kernel, copy_memory)(u32 handle, unsigned long addr, void *buf,
+				      u32 len, bool write, u32 *done);
+
+/*
  * An image for the exec cache, shared with the host. The kernel sets handle
  * and irq before compile_end(), which fills in the image's memory bounds and
  * hands the module to the page. The page stores it under handle, then sets

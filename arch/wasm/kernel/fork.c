@@ -1,5 +1,7 @@
+#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <linux/mm_types.h>
+#include <linux/mmu_context.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/signal.h>
 #include <linux/syscalls.h>
@@ -12,26 +14,12 @@ struct clone_fn {
 int wasm_call_clone_fn(void *arg)
 {
 	struct clone_fn *clone_fn = arg;
+
+	wasm_share_memory();
 	wasm_user_switch_entry((uintptr_t)clone_fn->fn,
 			       (uintptr_t)clone_fn->arg);
 	kfree(clone_fn);
 	return 0;
-}
-
-/*
- * mm_release() calls this once an exiting or exec'ing task has run its last
- * user code and dealt with its robust futexes, but before it wakes whoever
- * waits for the task to finish with @mm: pthread_join(), through
- * clear_child_tid, or a vfork parent. task->mm still names @mm then, and a
- * waiter on another cpu can clone before that changes. All the task may still
- * write to the memory is the zero that wakes pthread_join().
- */
-void wasm_deactivate_mm(struct task_struct *tsk, struct mm_struct *mm)
-{
-	/* Pairs with smp_rmb() in wasm_mm_shared(). */
-	smp_store_release(&task_thread_info(tsk)->released_mm, mm);
-	/* Whoever sees the wakeup must see this too. */
-	smp_wmb();
 }
 
 /*
@@ -69,6 +57,29 @@ static bool wasm_mm_shared(struct mm_struct *mm)
 	rcu_read_unlock();
 
 	return shared;
+}
+
+/*
+ * mm_release() calls this once an exiting or exec'ing task has run its last
+ * user code and dealt with its robust futexes, but before it wakes whoever
+ * waits for the task to finish with @mm: pthread_join(), through
+ * clear_child_tid, or a vfork parent. task->mm still names @mm then, and a
+ * waiter on another cpu can clone before that changes. All the task may still
+ * write to the memory is the zero that wakes pthread_join().
+ */
+void wasm_deactivate_mm(struct task_struct *tsk, struct mm_struct *mm)
+{
+	/* Pairs with smp_rmb() in wasm_mm_shared(). */
+	smp_store_release(&task_thread_info(tsk)->released_mm, mm);
+	/*
+	 * Whoever sees the wakeup must see this too, and of the last tasks to
+	 * leave the mm at once, at least one must find no other below.
+	 */
+	smp_mb();
+
+	/* This worker may now reuse the memory for another mm. */
+	if (!wasm_mm_shared(mm))
+		wasm_retire_memory(mm);
 }
 
 SYSCALL_DEFINE6(clone, void *__user, fn, void *__user, fn_arg, unsigned long,

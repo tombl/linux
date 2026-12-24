@@ -1514,7 +1514,7 @@ void exit_mmap(struct mm_struct *mm)
 		return;
 
 #ifdef CONFIG_WASM
-	wasm_remote_mm_shutdown(mm);
+	wasm_retire_memory(mm);
 #endif
 
 	mm->total_vm = 0;
@@ -1650,8 +1650,8 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 
 #ifdef CONFIG_WASM
 	/*
-	 * A foreign wasm mm is copied by a worker that owns its user memory.
-	 * Waiting for that worker while holding mmap_lock can deadlock exec.
+	 * The page copies a foreign wasm mm. Waiting for an exec's new mm while
+	 * holding mmap_lock can deadlock that exec.
 	 */
 	if (mm != current->mm)
 		return wasm_access_remote_vm(mm, addr, buf, len, gup_flags);

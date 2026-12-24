@@ -587,11 +587,6 @@ compiled:
 		old_cred = NULL;
 	}
 
-	/*
-	 * This worker keeps the old image until it leaves or instantiates the
-	 * new one; until then, nothing can service remote access to the new mm.
-	 */
-	WRITE_ONCE(current_thread_info()->context_mm, NULL);
 	/* Either way, the task now owns the memory of its image. */
 	exec_drop_image_cred();
 
@@ -620,9 +615,7 @@ compiled:
 		current_thread_info()->exec_preparing = false;
 		if (ret)
 			force_fatal_sig(SIGSEGV);
-		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
-		/* Serve remote access queued while there was no context. */
-		wasm_service_remote_request(current);
+		wasm_share_memory();
 		/* Enter the new image on the way back to userspace. */
 		current_thread_info()->exec_restart = true;
 	} else {
