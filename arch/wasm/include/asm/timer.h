@@ -29,8 +29,8 @@ void wasm_timer_poll(void);
  *
  * Reading the host clock is a large part of the cost of a cheap syscall, so
  * only a deadline marked TIMER_DUE is polled: the timer thread marks each one
- * shortly before it expires. Cooperative-only: a task that never re-enters the
- * kernel still cannot be preempted.
+ * shortly before it expires. If the task does not enter the kernel for longer,
+ * another worker polls, see user_mode.c.
  */
 static __always_inline void wasm_timer_check(void)
 {

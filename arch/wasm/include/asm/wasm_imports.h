@@ -85,6 +85,15 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
+/* The host's name for this worker, which no later worker gets. */
+u32 wasm_import(kernel, worker_id)(void);
+/*
+ * Ends a worker from outside, whatever it is running, and completes the wait
+ * once none of its code can run any more. That can take seconds, and WebKit
+ * never ends a worker that loops in Wasm.
+ */
+void wasm_import(kernel, end_worker)(u32 worker, struct wasm_spawn_wait *wait);
+
 /*
  * Drops the compiled image the page holds under handle, which compile_end()
  * published: no exec will ask for it again. See exec_cache.c.
