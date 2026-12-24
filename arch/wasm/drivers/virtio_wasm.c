@@ -271,8 +271,8 @@ static struct virtqueue *vw_setup_vq(struct virtio_device *vdev, unsigned index,
 
 	vq = vring_create_virtqueue(index, num, PAGE_SIZE, vdev, true, true,
 				    ctx, vw_notify, callback, name);
-	if (!vq) {
-		rc = -ENOMEM;
+	if (IS_ERR(vq)) {
+		rc = PTR_ERR(vq);
 		goto free_name;
 	}
 	vq->num_max = num;
