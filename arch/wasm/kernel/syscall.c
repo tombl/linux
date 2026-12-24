@@ -84,6 +84,10 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		regs->user_mode = 0;
 		wasm_service_remote_request(current);
 
+		if (unlikely(nr == __NR_exit_group || nr == __NR_exit ||
+			     nr == __NR_getrusage))
+			wasm_account_user_memory();
+
 		if (dispatch && nr >= 0 && nr < ARRAY_SIZE(syscall_table))
 			regs->syscall_return = syscall_table[nr](regs);
 

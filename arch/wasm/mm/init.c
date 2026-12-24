@@ -1,7 +1,10 @@
 #include <linux/init.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
+#include <linux/sched.h>
 #include <linux/slab.h>
+#include <asm/remote_vm.h>
+#include <asm/wasm_imports.h>
 
 int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
@@ -14,11 +17,36 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->context.remote.request = NULL;
 	mm->context.remote.accepting = true;
 	mm->context.exec_args = NULL;
+	atomic_long_set(&mm->context.user_pages, 0);
 	return 0;
+}
+
+static void set_user_pages(struct mm_struct *mm, long pages)
+{
+	long old = atomic_long_xchg(&mm->context.user_pages, pages);
+
+	if (pages != old)
+		percpu_counter_add(&mm->rss_stat[MM_ANONPAGES], pages - old);
+}
+
+/*
+ * Counts the current task's user memory as resident. A program grows its
+ * memory without entering the kernel, so this asks the host for the size: as
+ * the program starts, on every tick it takes, and before it exits or asks for
+ * its usage. The size covers pages that were never touched, which only the
+ * host's operating system can tell apart. A memory never shrinks, so the
+ * latest size is also the peak.
+ */
+void wasm_account_user_memory(void)
+{
+	if (current->mm && !(current->flags & PF_KTHREAD))
+		set_user_pages(current->mm, wasm_user_memory_size());
 }
 
 void wasm_destroy_context(struct mm_struct *mm)
 {
+	/* before check_mm() looks for counts that were never undone */
+	set_user_pages(mm, 0);
 	kfree(mm->context.exec_args);
 	WARN_ON_ONCE(mm->context.remote.accepting);
 	WARN_ON_ONCE(atomic_read(&mm->context.remote.state) !=

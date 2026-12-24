@@ -39,6 +39,9 @@ typedef struct {
 	 */
 	struct wasm_remote_slot remote;
 
+	/* The memory's size when last seen, counted in MM_ANONPAGES. */
+	atomic_long_t user_pages;
+
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
 } mm_context_t;
