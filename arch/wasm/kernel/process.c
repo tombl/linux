@@ -128,8 +128,12 @@ static void __noreturn run_user(void)
 {
 	void *sp = get_stack_pointer();
 
-	while (wasm_user_call())
+	for (;;) {
+		wasm_account_user_memory();
+		if (!wasm_user_call())
+			break;
 		set_stack_pointer(sp);
+	}
 
 	// if we're here, either the thread returned from its entrypoint without exiting,
 	// or its entrypoint threw an error (likely either an `unreachable` instruction being
