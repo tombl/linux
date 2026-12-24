@@ -69,12 +69,18 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 
 	if (sa->sa_flags & SA_SIGINFO) {
 		const kernel_siginfo_t *previous = ti->active_siginfo;
+		int previous_result = ti->siginfo_result;
 
 		ti->active_siginfo = &ksig->info;
+		/* Until the trampoline asks for it. */
+		ti->siginfo_result = -EINVAL;
 		result = wasm_user_call_siginfo_handler(
 			(uintptr_t)sa->sa_restorer, (uintptr_t)sa->sa_handler,
 			ksig->sig);
+		if (result == WASM_HANDLER_RETURNED)
+			result = ti->siginfo_result;
 		ti->active_siginfo = previous;
+		ti->siginfo_result = previous_result;
 	} else {
 		result = wasm_user_call_signal_handler(
 			(uintptr_t)sa->sa_handler, ksig->sig);
@@ -120,21 +126,15 @@ void wasm_finish_handler_escape(void)
 	calculate_sigpending();
 }
 
-__attribute__((export_name("copy_siginfo"))) int
-wasm_copy_active_siginfo(siginfo_t __user *to)
+/* Userspace imports this as linux.copy_siginfo. */
+int wasm_copy_active_siginfo(siginfo_t __user *to)
 {
-	const kernel_siginfo_t *info = current_thread_info()->active_siginfo;
+	struct thread_info *ti = current_thread_info();
 
-	/* As for syscalls, see wasm_syscall(). */
-	if (unlikely(current_thread_info()->exec_preparing))
-		return -ENOSYS;
-	return info ? copy_siginfo_to_user(to, info) : -EINVAL;
-}
-
-__attribute__((export_name("clear_siginfo"))) void
-wasm_clear_active_siginfo(void)
-{
-	current_thread_info()->active_siginfo = NULL;
+	if (!ti->active_siginfo)
+		return -EINVAL;
+	ti->siginfo_result = copy_siginfo_to_user(to, ti->active_siginfo);
+	return ti->siginfo_result;
 }
 
 void arch_do_signal_or_restart(struct pt_regs *regs)

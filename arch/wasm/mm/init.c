@@ -1,3 +1,4 @@
+#include <asm/chunk.h>
 #include <linux/init.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
@@ -21,6 +22,9 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	if (mm->context.strings)
 		refcount_inc(&mm->context.strings->refs);
 	atomic_long_set(&mm->context.user_pages, 0);
+	/* A fork runs the same program. */
+	if (mm->context.program)
+		wasm_chunk_get(mm->context.program);
 	return 0;
 }
 
@@ -64,6 +68,8 @@ void wasm_destroy_context(struct mm_struct *mm)
 	kfree(mm->context.exec_args);
 	if (mm->context.strings && refcount_dec_and_test(&mm->context.strings->refs))
 		kfree_sensitive(mm->context.strings);
+	if (mm->context.program)
+		wasm_chunk_put(mm->context.program);
 	WARN_ON_ONCE(mm->context.remote.accepting);
 	WARN_ON_ONCE(atomic_read(&mm->context.remote.state) !=
 		     WASM_REMOTE_IDLE);
