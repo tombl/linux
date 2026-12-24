@@ -841,6 +841,12 @@ config PERSISTENT_HUGE_ZERO_FOLIO
 config MM_ID
 	def_bool n
 
+# Large folios in the page cache need no MMU. Without transparent hugepages they
+# are never split: truncating part of one zeroes that part and keeps the folio.
+config PAGECACHE_LARGE_FOLIOS
+	def_bool TRANSPARENT_HUGEPAGE || !MMU
+	select XARRAY_MULTI
+
 menuconfig TRANSPARENT_HUGEPAGE
 	bool "Transparent Hugepage Support"
 	depends on HAVE_ARCH_TRANSPARENT_HUGEPAGE && !PREEMPT_RT
