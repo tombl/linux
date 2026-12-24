@@ -7,6 +7,7 @@ obj-y += \
 	exec_cache.o \
 	fork.o \
 	globals.o \
+	head.o \
 	idle.o \
 	irq.o \
 	process.o \

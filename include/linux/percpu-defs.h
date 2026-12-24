@@ -217,13 +217,8 @@ do {									\
 	(void)__vpp_verify;						\
 } while (0)
 
-#ifndef arch_remap_percpu_ptr
-#define arch_remap_percpu_ptr(ptr) (ptr)
-#endif
-
 #define PERCPU_PTR(__p)							\
-	(TYPEOF_UNQUAL(*(__p)) __force __kernel *)			\
-	((__force unsigned long)arch_remap_percpu_ptr(__p))
+	(TYPEOF_UNQUAL(*(__p)) __force __kernel *)((__force unsigned long)(__p))
 
 #ifdef CONFIG_SMP
 
