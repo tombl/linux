@@ -17,6 +17,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
+#include <linux/user_namespace.h>
 
 /* Four pages amortize host calls without requiring a large kernel allocation. */
 #define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
@@ -357,6 +358,13 @@ static bool exec_may_change_creds(struct linux_binprm *bprm)
 	if (!uid_eq(cred->uid, cred->euid) || !uid_eq(cred->uid, cred->suid) ||
 	    !uid_eq(cred->uid, cred->fsuid) || !gid_eq(cred->gid, cred->egid) ||
 	    !gid_eq(cred->gid, cred->sgid) || !gid_eq(cred->gid, cred->fsgid))
+		return true;
+	/*
+	 * Exec clears keepcaps, SECURE_NOROOT changes what root gets, and a
+	 * user namespace has its own root: leave all of those to a successor.
+	 */
+	if (cred->securebits || cred->user_ns != &init_user_ns ||
+	    !cap_issubset(cred->cap_inheritable, cred->cap_bset))
 		return true;
 	if (uid_eq(cred->uid, GLOBAL_ROOT_UID)) {
 		if (!cap_isidentical(cred->cap_permitted, cred->cap_bset) ||
