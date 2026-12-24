@@ -385,6 +385,7 @@ int wasm_exec_cache_lookup(struct file *file, loff_t *filesize,
 	unsigned long deadline = jiffies + WAIT_TIMEOUT;
 	struct wasm_exec_entry *e, *fresh;
 	struct wasm_exec_key key;
+	struct timespec64 now;
 	long left;
 	u32 hash;
 
@@ -401,6 +402,15 @@ int wasm_exec_cache_lookup(struct file *file, loff_t *filesize,
 	if (*filesize > U32_MAX)
 		return -EFBIG;
 	if (*filesize < MIN_SIZE)
+		return 0;
+	/*
+	 * Without a change cookie, only ctime tells the next write from the
+	 * last. It cannot while a write would still get the same one, as
+	 * within a clock tick: do not cache the file yet.
+	 */
+	now = current_time(d_real_inode(file->f_path.dentry));
+	if (!key.change_cookie && key.ctime_sec == now.tv_sec &&
+	    key.ctime_nsec == now.tv_nsec)
 		return 0;
 	hash = jhash(&key, sizeof(key), 0) ?: 1;
 
