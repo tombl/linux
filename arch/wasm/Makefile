@@ -7,6 +7,9 @@ aflags-y += -D__DISABLE_EXPORTS
 ldflags-y += --import-memory --max-memory=4294967296 --shared-memory --no-merge-data-segments --export-table
 
 KBUILD_CFLAGS += $(cflags-y)
+# With -Oz, Clang 19 keeps calls that it should prove unreachable, and the kernel
+# does not link.
+cflags-size-$(call clang-min-version, 220000) := -Oz
 KBUILD_AFLAGS += $(aflags-y)
 KBUILD_LDFLAGS += $(ldflags-y)
 
