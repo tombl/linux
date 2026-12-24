@@ -7,6 +7,7 @@
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 
+struct wasm_chunk;
 struct wasm_exec_args;
 struct wasm_remote_request;
 
@@ -41,6 +42,9 @@ typedef struct {
 
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
+
+	/* What every thread fills its function table with; NULL before exec. */
+	struct wasm_chunk *program;
 } mm_context_t;
 
 #endif /* !__ASSEMBLY__ */

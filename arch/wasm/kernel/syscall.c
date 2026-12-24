@@ -29,11 +29,10 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 	struct pt_regs *regs = current_pt_regs();
 
 	/*
-	 * A start function, run by an exec in place before the exec commits,
-	 * gets no syscalls: they would act for the old image, nested in exec.
-	 * wasm_copy_active_siginfo() refuses it too.
+	 * A start function, which runs while the kernel fills a table, gets no
+	 * syscalls. wasm_copy_active_siginfo() refuses it too.
 	 */
-	if (unlikely(current_thread_info()->exec_preparing))
+	if (unlikely(current_thread_info()->instantiating))
 		return -ENOSYS;
 
 	regs->syscall_args[0] = arg0;
@@ -96,7 +95,7 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 void wasm_finish_handler_escape(void);
 
 /*
- * Userspace imports this export as linux.syscall, and the host links it
+ * Userspace imports this as linux.syscall, and the host links it
  * directly, so a syscall is a wasm-to-wasm call with no JS frame. The number,
  * the six argument slots and the result are longs, so the signature is
  * (i32, i32 x 6) -> i32 on wasm32. See asm/syscall_wrapper.h for how a 64-bit
@@ -114,10 +113,9 @@ void wasm_finish_handler_escape(void);
  * rethrown here, after the inner call has returned, so this frame keeps
  * nothing on the shadow stack.
  */
-__attribute__((export_name("syscall"))) long
-wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
-	     unsigned long arg2, unsigned long arg3, unsigned long arg4,
-	     unsigned long arg5)
+long wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
+		  unsigned long arg2, unsigned long arg3, unsigned long arg4,
+		  unsigned long arg5)
 {
 	struct thread_info *ti = current_thread_info();
 	long ret;
@@ -148,8 +146,8 @@ SYSCALL_DEFINE1(set_thread_area, unsigned long, addr)
 	return 0;
 }
 
-__attribute__((export_name("get_thread_area"))) unsigned long
-wasm_get_thread_area(void)
+/* Userspace imports this as linux.get_thread_area. */
+unsigned long wasm_get_thread_area(void)
 {
 	struct thread_info *ti = task_thread_info(current);
 	return ti->tp_value;

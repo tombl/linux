@@ -46,8 +46,12 @@ struct thread_info {
 	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
 	 */
 	bool borrowed_user_memory;
-	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
-	bool exec_preparing;
+	/* The host is instantiating a chunk; see wasm_do_syscall(). */
+	bool instantiating;
+	/* The slot where the task's user code starts, and its argument. */
+	uintptr_t entry, entry_arg;
+	/* The result of copying active_siginfo to a handler. */
+	int siginfo_result;
 };
 
 #ifndef current_thread_info
@@ -67,7 +71,7 @@ struct thread_info {
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
-		.exec_preparing = false,             \
+		.instantiating = false,              \
 	}
 
 #include <asm-generic/thread_info_tif.h>

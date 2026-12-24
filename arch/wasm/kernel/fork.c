@@ -1,3 +1,4 @@
+#include <asm/chunk.h>
 #include <asm/wasm_imports.h>
 #include <linux/mm_types.h>
 #include <linux/rcupdate.h>
@@ -12,9 +13,12 @@ struct clone_fn {
 int wasm_call_clone_fn(void *arg)
 {
 	struct clone_fn *clone_fn = arg;
-	wasm_user_switch_entry((uintptr_t)clone_fn->fn,
-			       (uintptr_t)clone_fn->arg);
+
+	current_thread_info()->entry = (uintptr_t)clone_fn->fn;
+	current_thread_info()->entry_arg = (uintptr_t)clone_fn->arg;
 	kfree(clone_fn);
+	if (wasm_load_program())
+		do_group_exit(SIGSEGV);
 	return 0;
 }
 

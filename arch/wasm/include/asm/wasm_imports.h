@@ -59,14 +59,16 @@ struct wasm_spawn_wait;
  * wasm_spawn_worker_wait(). WASM_USER_MEMORY_COPY and WASM_USER_MEMORY_EXEC
  * take a wait, and the others pass NULL.
  *
- * For WASM_USER_MEMORY_COPY, success means the destination worker has
- * completed its private snapshot; allocation failure is -ENOMEM.
+ * With WASM_USER_MEMORY_SHARE and WASM_USER_MEMORY_COPY, the new worker gets
+ * a space with this space's memory, or a copy of it, and an empty table. It
+ * holds the module that fills this space's table. For COPY, success means the
+ * destination worker has completed its private snapshot; allocation failure is
+ * -ENOMEM.
  *
- * WASM_USER_MEMORY_EXEC spawns the successor of the calling worker, which
- * hosts the image from the last successful compile_end. Success means the
- * successor has allocated the image's memory and instantiated it, and is
- * waiting for user_exec_handoff() before it calls fn(arg). compile_abort()
- * ends a successor that never received the handoff.
+ * WASM_USER_MEMORY_EXEC spawns the successor of the calling worker, with the
+ * new space that wait describes. Success means the successor has allocated
+ * its memory, and is waiting for user_exec_handoff() before it calls fn(arg).
+ * space_drop() ends a successor that never received the handoff.
  */
 int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 				      char *name, size_t name_len,
@@ -75,35 +77,70 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
-int wasm_import(user, compile_begin)(u32 len);
-int wasm_import(user, compile_write)(u8 *bytes, u32 offset, u32 len);
-int wasm_import(user, compile_end)(u32 maximum_memory_pages);
-void wasm_import(user, compile_abort)(void);
+/*
+ * User code. The host holds modules, by the handles the kernel gives them, and
+ * a space for each worker that runs user code: a memory and a function table.
+ * The kernel decides what goes where; see chunk.c.
+ */
+
+/*
+ * Compiles a module of size bytes, which come in order, in one call or more.
+ * The last returns the result: 0, -ENOEXEC or -ENOMEM. This worker then holds
+ * the module until its next compile or space_drop().
+ */
+int wasm_import(user, compile)(u32 handle, const void *bytes, u32 offset,
+			       u32 len, u32 size);
+
+/*
+ * Makes a new space for this worker to enter, for the module it compiled last.
+ * Returns 0 or -ENOMEM.
+ */
+int wasm_import(user, space_new)(u32 handle, u32 minimum_pages,
+				 u32 maximum_pages);
+/* Replaces this worker's space with the new one. */
+void wasm_import(user, space_enter)(void);
+/* Drops the new space, or ends the successor that has it. */
+void wasm_import(user, space_drop)(void);
+
+/*
+ * One import to offer a module. The kernel offers the same ones to every
+ * module, and the host passes them on: a module gets those it asks for by
+ * name, and fails to instantiate if one it asks for is missing.
+ */
+enum wasm_offer_kind {
+	/* The kernel function in a slot of the kernel's table. */
+	WASM_OFFER_FUNCTION,
+	/* The space's own. */
+	WASM_OFFER_MEMORY,
+	WASM_OFFER_TABLE,
+};
+
+struct wasm_offer {
+	const char *module, *name;
+	u32 kind;
+	u32 function;
+};
+
+/*
+ * Instantiates a module in this worker's space, after growing the table to
+ * hold table_size slots. Returns 0, -ENOEXEC or -ENOMEM.
+ */
+int wasm_import(user, instantiate)(u32 handle, u32 table_size,
+				   const struct wasm_offer *offers, u32 nr);
+/*
+ * Calls a slot. Returns true if unwind() ended the call, so that the kernel
+ * enters the space an exec in place put there.
+ */
+bool wasm_import(user, call)(uintptr_t slot, uintptr_t arg);
+/* Abandons the user stack and returns from call() with true. */
+void wasm_import(user, unwind)(void) __attribute__((noreturn));
 /* Lets the exec successor run, then ends this worker. */
 void wasm_import(user, exec_handoff)(void) __attribute__((noreturn));
-/*
- * Exec in place, for a worker that hosts borrowed user memory: allocate the
- * memory of the image from the last successful compile_end in this worker
- * and instantiate it, while exec can still fail (-ENOMEM, or -ENOEXEC if
- * instantiation fails; compile_abort() drops it). Past the point of no
- * return, exec_instantiate() installs it, which cannot fail.
- */
-int wasm_import(user, exec_prepare)(void);
-void wasm_import(user, exec_instantiate)(void);
-/*
- * Abandons the user stack and returns from call() with true, so the kernel
- * can enter the image that exec_instantiate() installed.
- */
-void wasm_import(user, unwind)(void) __attribute__((noreturn));
-/* Returns true if an exec in place replaced the image, see unwind(). */
-bool wasm_import(user, call)(void);
-void wasm_import(user, switch_entry)(uintptr_t fn, uintptr_t arg);
 /*
  * A signal handler escapes when it leaves through a wasm exception, such as
  * siglongjmp() or a C++ throw, instead of returning. The host holds the
  * exception and user.rethrow throws it once the delivering syscall has
- * returned through the kernel. A siginfo handler otherwise reports the
- * result of its siginfo copy, which is negative if it failed.
+ * returned through the kernel.
  */
 enum wasm_handler_result {
 	WASM_HANDLER_RETURNED = 0,
