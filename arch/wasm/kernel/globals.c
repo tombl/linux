@@ -29,7 +29,7 @@ int get_current_cpu(void)
 
 void set_current_task(struct task_struct *task)
 {
-	current_tasks[raw_smp_processor_id()] = task;
+	WRITE_ONCE(current_tasks[raw_smp_processor_id()], task);
 	__asm__ volatile("local.get %0\n"
 			 "global.set current_task" ::"r"(task));
 }
@@ -43,7 +43,7 @@ struct task_struct *get_current_task(void)
 }
 struct task_struct *get_current_task_on(int cpu)
 {
-	return current_tasks[cpu];
+	return READ_ONCE(current_tasks[cpu]);
 }
 
 void wasm_set_thread_done(int done)

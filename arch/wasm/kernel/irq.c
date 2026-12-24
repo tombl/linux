@@ -8,6 +8,7 @@
 #include <linux/irqchip.h>
 #include <linux/irqdomain.h>
 #include <linux/processor.h>
+#include <linux/ptrace.h>
 
 /*
  * Two-level pending bitmap. A wasm atomic wait can only watch a single
@@ -126,9 +127,8 @@ void cpu_relax(void)
 
 static void run_irq(irq_hw_number_t hwirq)
 {
-	static struct pt_regs dummy;
 	unsigned long flags;
-	struct pt_regs *old_regs = set_irq_regs((struct pt_regs *)&dummy);
+	struct pt_regs *old_regs = set_irq_regs(current_pt_regs());
 
 	/* interrupt handlers need to run with interrupts disabled */
 	local_irq_save(flags);

@@ -193,10 +193,14 @@ static inline u64 kcpustat_field(enum cpu_usage_stat usage, int cpu)
 	return kcpustat_field_default(usage, cpu);
 }
 
+#ifdef CONFIG_WASM
+extern void kcpustat_cpu_fetch(struct kernel_cpustat *dst, int cpu);
+#else
 static inline void kcpustat_cpu_fetch(struct kernel_cpustat *dst, int cpu)
 {
 	kcpustat_cpu_fetch_default(dst, cpu);
 }
+#endif
 #endif /* !CONFIG_VIRT_CPU_ACCOUNTING_GEN */
 
 extern void account_user_time(struct task_struct *, u64);
