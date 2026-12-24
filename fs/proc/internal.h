@@ -15,6 +15,14 @@
 #include <linux/sched/task.h>
 #include <linux/mm.h>
 
+/*
+ * Files that count in pages mean the size programs know, which is larger than
+ * the kernel's on wasm.
+ */
+#ifndef USER_PAGE_SHIFT
+#define USER_PAGE_SHIFT PAGE_SHIFT
+#endif
+
 struct ctl_table_header;
 struct mempolicy;
 

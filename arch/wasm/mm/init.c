@@ -24,8 +24,9 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	return 0;
 }
 
-static void set_user_pages(struct mm_struct *mm, long pages)
+static void set_user_pages(struct mm_struct *mm, long wasm_pages)
 {
+	long pages = wasm_pages << (WASM_PAGE_SHIFT - PAGE_SHIFT);
 	long old = atomic_long_xchg(&mm->context.user_pages, pages);
 
 	if (pages != old)
