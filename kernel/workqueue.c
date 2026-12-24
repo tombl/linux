@@ -2898,7 +2898,8 @@ static int format_worker_id(char *buf, size_t size, struct worker *worker,
  * create_worker - create a new workqueue worker
  * @pool: pool the new worker will belong to
  *
- * Create and start a new worker which is attached to @pool.
+ * Create a new worker which is attached to @pool.  It starts once @pool has
+ * work for it.
  *
  * CONTEXT:
  * Might sleep.  Does GFP_KERNEL allocations.
@@ -2951,19 +2952,14 @@ static struct worker *create_worker(struct worker_pool *pool)
 	/* successful, attach the worker to the pool */
 	worker_attach_to_pool(worker, pool);
 
-	/* start the newly created worker */
 	raw_spin_lock_irq(&pool->lock);
 
 	worker->pool->nr_workers++;
 	worker_enter_idle(worker);
 
-	/*
-	 * @worker is waiting on a completion in kthread() and will trigger hung
-	 * check if not woken up soon. As kick_pool() is noop if @pool is empty,
-	 * wake it up explicitly.
-	 */
+	/* Leave @worker asleep until @pool has work for it. */
 	if (worker->task)
-		wake_up_process(worker->task);
+		kick_pool(pool);
 
 	raw_spin_unlock_irq(&pool->lock);
 
@@ -2983,13 +2979,16 @@ static void detach_dying_workers(struct list_head *cull_list)
 		detach_worker(worker);
 }
 
-static void reap_dying_workers(struct list_head *cull_list)
+static void reap_dying_workers(struct worker_pool *pool,
+			       struct list_head *cull_list)
 {
 	struct worker *worker, *tmp;
 
 	list_for_each_entry_safe(worker, tmp, cull_list, entry) {
 		list_del_init(&worker->entry);
+		/* It returns at once if it never had work. */
 		kthread_stop_put(worker->task);
+		ida_free(&pool->worker_ida, worker->id);
 		kfree(worker);
 	}
 }
@@ -3118,7 +3117,7 @@ static void idle_cull_fn(struct work_struct *work)
 	detach_dying_workers(&cull_list);
 	mutex_unlock(&wq_pool_attach_mutex);
 
-	reap_dying_workers(&cull_list);
+	reap_dying_workers(pool, &cull_list);
 }
 
 static void send_mayday(struct pool_workqueue *pwq)
@@ -3546,7 +3545,6 @@ woke_up:
 		 * shouldn't be accessed, reset it to NULL in case otherwise.
 		 */
 		worker->pool = NULL;
-		ida_free(&pool->worker_ida, worker->id);
 		return 0;
 	}
 
@@ -5240,7 +5238,7 @@ static void put_unbound_pool(struct worker_pool *pool)
 
 	mutex_unlock(&wq_pool_attach_mutex);
 
-	reap_dying_workers(&cull_list);
+	reap_dying_workers(pool, &cull_list);
 
 	/* shut down the timers */
 	timer_delete_sync(&pool->idle_timer);
