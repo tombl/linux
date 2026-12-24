@@ -51,6 +51,9 @@ static inline unsigned long long wasm_kernel_get_now_nsec(void)
 	return (unsigned long long)wasm_kernel_get_now_usec() * 1000;
 }
 
+/* The host's wall clock, Date.now(), which keeps going while the host sleeps. */
+double wasm_import(kernel, get_wall_msec)(void);
+
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 
 enum wasm_user_memory {
