@@ -3,7 +3,7 @@
 use strict;
 use warnings;
 
-# Keep this list, and .rodata below, in sync with init_sections() in
+# Keep this list in sync with init_sections() in
 # arch/wasm/kernel/sections.c.
 my %keep = map { $_ => 1 } qw(
     .initcallearly.init
@@ -23,9 +23,9 @@ my %keep = map { $_ => 1 } qw(
     .builtin_fw
     .con_initcall.init
     .init.setup
-    .data.once
 
-    .data..percpu
+    .rodata
+    .percpu
 );
 
 while (<>) {
@@ -35,7 +35,6 @@ while (<>) {
 print "{\n";
 
 my @stack;
-my @segments;
 my $first = 1;
 while (<>) {
     last if /^\s*data\.drop\b/;
@@ -54,7 +53,6 @@ while (<>) {
         @stack = ();
 
         my $name = $1;
-        push @segments, [$name, $addr, $size];
         if (!$keep{$name}) {
             next;
         }
@@ -68,26 +66,6 @@ while (<>) {
         }
         printf '  "%s": [%d, %d]', $name, $addr, $size;
     }
-}
-
-# The linker keeps each .rodata.* input as its own segment, and places them
-# together. is_kernel_rodata() needs them as one range, so check that nothing
-# else lies between them.
-my ($lo, $hi);
-for (@segments) {
-    my ($name, $addr, $size) = @$_;
-    next unless $name =~ /^\.rodata/;
-    $lo = $addr if !defined $lo || $addr < $lo;
-    $hi = $addr + $size if !defined $hi || $addr + $size > $hi;
-}
-if (defined $lo) {
-    for (@segments) {
-        my ($name, $addr, $size) = @$_;
-        next if $name =~ /^\.rodata/;
-        die "$name lies within .rodata\n" if $addr < $hi && $addr + $size > $lo;
-    }
-    print ",\n" unless $first;
-    printf '  "%s": [%d, %d]', ".rodata", $lo, $hi - $lo;
 }
 
 print "\n}\n";
