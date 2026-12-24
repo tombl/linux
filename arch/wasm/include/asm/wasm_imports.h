@@ -191,7 +191,8 @@ void wasm_import(virtio, setup)(u32 id, u32 config_irq, u8 *config,
 void wasm_import(virtio, reset)(u32 id, u32 *done, u32 irq);
 
 void wasm_import(virtio, enable_vring)(u32 id, u32 index, u32 size,
-				       dma_addr_t desc, u32 irq);
+				       dma_addr_t desc, dma_addr_t driver_event,
+				       dma_addr_t device_event, u32 irq);
 void wasm_import(virtio, disable_vring)(u32 id, u32 index);
 
 void wasm_import(virtio, notify)(u32 id, u32 index);
