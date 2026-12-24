@@ -3,6 +3,7 @@
 /fd-002-posix-eq
 /fd-003-kthread
 /proc-2-is-kthread
+/proc-cpuinfo-busy
 /proc-fsconfig-hidepid
 /proc-loadavg-001
 /proc-maps-race
