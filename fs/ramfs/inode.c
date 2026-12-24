@@ -101,8 +101,14 @@ static int ramfs_write_begin(const struct kiocb *iocb,
 			     unsigned int len, struct folio **foliop,
 			     void **fsdata)
 {
-	int ret = simple_write_begin(iocb, mapping, pos, len, foliop, fsdata);
+	struct ramfs_fs_info *fsi = mapping->host->i_sb->s_fs_info;
+	unsigned long max = fsi->mount_opts.max_pages;
+	int ret;
 
+	/* A large folio is charged whole, so use the last pages one by one. */
+	if (max && atomic_long_read(&fsi->used_pages) + (len >> PAGE_SHIFT) > max)
+		len = min_t(size_t, len, PAGE_SIZE - offset_in_page(pos));
+	ret = simple_write_begin(iocb, mapping, pos, len, foliop, fsdata);
 	if (ret)
 		return ret;
 	ret = ramfs_charge_folio(mapping->host, *foliop, false);
@@ -306,6 +312,7 @@ struct inode *ramfs_get_inode(struct super_block *sb,
 		inode->i_mapping->a_ops = &ramfs_aops;
 		mapping_set_gfp_mask(inode->i_mapping, GFP_HIGHUSER);
 		mapping_set_unevictable(inode->i_mapping);
+		mapping_set_large_folios(inode->i_mapping);
 		simple_inode_init_ts(inode);
 		switch (mode & S_IFMT) {
 		default:
