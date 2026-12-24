@@ -4,6 +4,7 @@
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/timer.h>
+#include <asm/user_memory.h>
 #include <asm/wasm_imports.h>
 
 /* The generic no-argument stub has the wrong wasm indirect-call type. */
@@ -14,7 +15,7 @@ SYSCALL_DEFINE0(wasm_ni_syscall)
 
 #define sys_ni_syscall sys_wasm_ni_syscall
 #define sys_rt_sigreturn sys_wasm_ni_syscall
-#define sys_brk sys_wasm_ni_syscall
+#define sys_brk sys_wasm_brk
 #define sys_munmap sys_wasm_ni_syscall
 #define sys_mremap sys_wasm_ni_syscall
 #define sys_mmap2 sys_wasm_ni_syscall
@@ -83,6 +84,7 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		wasm_timer_check();
 		regs->user_mode = 0;
 		wasm_service_remote_request(current);
+		wasm_user_memory_check();
 
 		if (dispatch && nr >= 0 && nr < ARRAY_SIZE(syscall_table))
 			regs->syscall_return = syscall_table[nr](regs);

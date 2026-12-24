@@ -5,6 +5,7 @@
 #ifndef __ASSEMBLER__
 
 #include <linux/atomic.h>
+#include <linux/list.h>
 #include <linux/mutex.h>
 
 struct wasm_exec_args;
@@ -24,8 +25,21 @@ struct wasm_remote_slot {
 	bool accepting;
 };
 
+/* The kernel's side of a user memory; see arch/wasm/mm/user_memory.c. */
+struct wasm_user_pages {
+	/* One page here for each of the memory's, linked by folio->lru. */
+	struct list_head folios;
+	/* How many, in kernel pages. */
+	unsigned long pages;
+	/* The memory's maximum, in kernel pages, counted in Committed_AS. */
+	unsigned long committed;
+};
+
 typedef struct {
 	unsigned long end_brk;
+
+	/* Protected by mmap_lock. */
+	struct wasm_user_pages user;
 
 #ifdef CONFIG_BINFMT_ELF_FDPIC
 	unsigned long exec_fdpic_loadmap;

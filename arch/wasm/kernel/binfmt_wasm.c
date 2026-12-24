@@ -3,6 +3,7 @@
 #include <asm/exec_cache.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
+#include <asm/user_memory.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/capability.h>
@@ -463,9 +464,22 @@ static void exec_drop_image_cred(void)
 	}
 }
 
+/* Counts the image's memory before the host makes it, so that exec can fail. */
+static int reserve_user_memory(struct mm_struct *mm,
+			       struct wasm_exec_bounds *bounds, bool in_place)
+{
+	unsigned long pages = bounds->minimum_pages;
+
+	/* The image takes over the snapshot's memory at its present size. */
+	if (in_place && current_thread_info()->copied_user_memory)
+		pages = max_t(unsigned long, pages, wasm_user_memory_size());
+	return wasm_user_memory_reserve(mm, pages, bounds->maximum_pages);
+}
+
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
 	struct wasm_exec_lookup cache;
+	struct wasm_exec_bounds bounds;
 	loff_t offset = 0;
 	u8 *chunk = NULL;
 	int ret;
@@ -494,7 +508,8 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	/* From here on, the host may hold an image to release. */
 	compiling = true;
 	if (cache.role == WASM_EXEC_HIT) {
-		ret = wasm_exec_cache_use(&cache, user_memory_limit_pages());
+		ret = wasm_exec_cache_use(&cache, user_memory_limit_pages(),
+					  &bounds);
 		if (ret)
 			goto err;
 		goto compiled;
@@ -530,7 +545,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 			goto err;
 	}
 
-	ret = wasm_user_compile_end(user_memory_limit_pages(),
+	ret = wasm_user_compile_end(user_memory_limit_pages(), &bounds,
 				    wasm_exec_cache_image(&cache));
 	wasm_exec_cache_compiled(&cache, ret);
 	if (ret)
@@ -546,6 +561,17 @@ compiled:
 		goto err;
 
 	in_place = exec_in_place(keeps_creds);
+	ret = reserve_user_memory(bprm->mm, &bounds, in_place);
+	if (ret && in_place) {
+		/*
+		 * The memory this would reuse stays counted for the old mm
+		 * until exec succeeds, and there is no room to count it twice.
+		 */
+		in_place = false;
+		ret = reserve_user_memory(bprm->mm, &bounds, false);
+	}
+	if (ret)
+		goto err;
 	if (in_place) {
 		/*
 		 * Instantiating runs the image's start function, while this
@@ -558,7 +584,10 @@ compiled:
 		current_thread_info()->exec_preparing = false;
 		if (ret == WASM_EXEC_PREPARE_SUCCESSOR) {
 			in_place = false;
-			ret = spawn_exec_successor(bprm);
+			wasm_user_memory_release(bprm->mm);
+			ret = reserve_user_memory(bprm->mm, &bounds, false);
+			if (!ret)
+				ret = spawn_exec_successor(bprm);
 		}
 	} else
 		ret = spawn_exec_successor(bprm);
@@ -633,6 +662,9 @@ err:
 	/* This also frees the in-place memory or ends the successor. */
 	if (compiling)
 		wasm_user_compile_abort();
+	/* Another binary format may use the mm. */
+	if (bprm->mm)
+		wasm_user_memory_release(bprm->mm);
 	/*
 	 * Dropping the memory of a failed image need not release it, as
 	 * ending a worker does, so fail in place at most once per worker.

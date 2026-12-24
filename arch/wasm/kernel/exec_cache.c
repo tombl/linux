@@ -469,10 +469,14 @@ out:
  * compile_end() applies it to an image it compiles.
  */
 int wasm_exec_cache_use(struct wasm_exec_lookup *lookup,
-			u32 maximum_memory_pages)
+			u32 maximum_memory_pages,
+			struct wasm_exec_bounds *bounds)
 {
 	struct wasm_exec_image *image = &lookup->entry->image;
 	u32 maximum = min(image->maximum_pages, maximum_memory_pages);
+
+	bounds->minimum_pages = image->minimum_pages;
+	bounds->maximum_pages = maximum;
 
 	if (maximum < image->minimum_pages)
 		return -ENOMEM;
