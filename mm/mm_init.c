@@ -933,6 +933,13 @@ void __meminit memmap_init_range(unsigned long size, int nid, unsigned long zone
 			init_pageblock_migratetype(page, migratetype,
 					isolate_pageblock);
 			cond_resched();
+
+			/* accept_pages() initialises the other struct pages */
+			if (IS_ENABLED(CONFIG_UNACCEPTED_MEMMAP) &&
+			    pfn_is_unaccepted_memory(pfn)) {
+				pfn += pageblock_nr_pages;
+				continue;
+			}
 		}
 		pfn++;
 	}

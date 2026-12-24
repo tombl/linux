@@ -1580,6 +1580,22 @@ static void __free_pages_ok(struct page *page, unsigned int order,
 		free_one_page(zone, page, pfn, order, fpi_flags);
 }
 
+static void __ref accept_pages(struct page *page, unsigned int order)
+{
+	unsigned long i;
+
+	accept_memory(page_to_phys(page), PAGE_SIZE << order);
+
+	/* memmap_init_range() initialised only the first struct page */
+	if (!IS_ENABLED(CONFIG_UNACCEPTED_MEMMAP))
+		return;
+	for (i = 1; i < 1UL << order; i++) {
+		__init_single_page(page + i, page_to_pfn(page) + i,
+				   page_zonenum(page), page_to_nid(page));
+		set_page_count(page + i, 0);
+	}
+}
+
 void __meminit __free_pages_core(struct page *page, unsigned int order,
 		enum meminit_context context)
 {
@@ -1605,7 +1621,13 @@ void __meminit __free_pages_core(struct page *page, unsigned int order,
 
 		adjust_managed_page_count(page, nr_pages);
 	} else {
-		for (loop = 0; loop < nr_pages; loop++, p++) {
+		unsigned int nr_init = nr_pages;
+
+		if (IS_ENABLED(CONFIG_UNACCEPTED_MEMMAP) &&
+		    page_contains_unaccepted(page, order))
+			nr_init = 1;
+
+		for (loop = 0; loop < nr_init; loop++, p++) {
 			__ClearPageReserved(p);
 			set_page_count(p, 0);
 		}
@@ -1618,7 +1640,7 @@ void __meminit __free_pages_core(struct page *page, unsigned int order,
 		if (order == MAX_PAGE_ORDER && __free_unaccepted(page))
 			return;
 
-		accept_memory(page_to_phys(page), PAGE_SIZE << order);
+		accept_pages(page, order);
 	}
 
 	/*
@@ -7591,7 +7613,7 @@ static void __accept_page(struct zone *zone, unsigned long *flags,
 	__ClearPageUnaccepted(page);
 	spin_unlock_irqrestore(&zone->lock, *flags);
 
-	accept_memory(page_to_phys(page), PAGE_SIZE << MAX_PAGE_ORDER);
+	accept_pages(page, MAX_PAGE_ORDER);
 
 	__free_pages_ok(page, MAX_PAGE_ORDER, FPI_TO_TAIL);
 }
@@ -7633,7 +7655,7 @@ static bool try_to_accept_memory_one(struct zone *zone)
 static bool cond_accept_memory(struct zone *zone, unsigned int order,
 			       int alloc_flags)
 {
-	long to_accept, wmark;
+	long to_accept, free;
 	bool ret = false;
 
 	if (list_empty(&zone->unaccepted_pages))
@@ -7643,21 +7665,21 @@ static bool cond_accept_memory(struct zone *zone, unsigned int order,
 	if (alloc_flags & ALLOC_TRYLOCK)
 		return false;
 
-	wmark = promo_wmark_pages(zone);
+	free = zone_page_state(zone, NR_FREE_PAGES) -
+	       zone_page_state(zone, NR_UNACCEPTED);
 
 	/*
-	 * Watermarks have not been initialized yet.
+	 * No accepted block is large enough, whatever the watermarks say. They
+	 * may not be initialized yet.
 	 *
 	 * Accepting one MAX_ORDER page to ensure progress.
 	 */
-	if (!wmark)
+	if (!__zone_watermark_ok(zone, order, 0, 0, 0, free))
 		return try_to_accept_memory_one(zone);
 
 	/* How much to accept to get to promo watermark? */
-	to_accept = wmark -
-		    (zone_page_state(zone, NR_FREE_PAGES) -
-		    __zone_watermark_unusable_free(zone, order, 0) -
-		    zone_page_state(zone, NR_UNACCEPTED));
+	to_accept = promo_wmark_pages(zone) -
+		    (free - __zone_watermark_unusable_free(zone, order, 0));
 
 	while (to_accept > 0) {
 		if (!try_to_accept_memory_one(zone))
