@@ -192,7 +192,8 @@ static struct vm_area_struct *proc_get_vma(struct proc_maps_private *priv,
 	if (vma) {
 		*ppos = vma->vm_start;
 	} else {
-		*ppos = -1UL;
+		*ppos = SENTINEL_VMA_GATE;
+		vma = get_gate_vma(priv->lock_ctx.mm);
 	}
 
 	return vma;
@@ -201,11 +202,11 @@ static struct vm_area_struct *proc_get_vma(struct proc_maps_private *priv,
 static void *m_start(struct seq_file *m, loff_t *ppos)
 {
 	struct proc_maps_private *priv = m->private;
-	unsigned long last_addr = *ppos;
+	loff_t last_addr = *ppos;
 	struct mm_struct *mm;
 
 	/* See proc_get_vma(). Zero at the start or after lseek. */
-	if (last_addr == -1UL)
+	if (last_addr == SENTINEL_VMA_END)
 		return NULL;
 
 	/* pin the task and mm whilst we play with them */
@@ -228,6 +229,8 @@ static void *m_start(struct seq_file *m, loff_t *ppos)
 	}
 
 	vma_iter_init(&priv->iter, mm, last_addr);
+	if (last_addr == SENTINEL_VMA_GATE)
+		return get_gate_vma(mm);
 
 	return proc_get_vma(priv, ppos);
 }
@@ -248,6 +251,10 @@ static void m_stop(struct seq_file *m, void *v)
 
 static void *m_next(struct seq_file *m, void *_p, loff_t *ppos)
 {
+	if (*ppos == SENTINEL_VMA_GATE) {
+		*ppos = SENTINEL_VMA_END;
+		return NULL;
+	}
 	return proc_get_vma(m->private, ppos);
 }
 
