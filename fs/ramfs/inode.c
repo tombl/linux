@@ -62,8 +62,9 @@ struct ramfs_fs_info {
 /*
  * Without CONFIG_SHMEM tmpfs is ramfs, so provide tmpfs's size limit. Each folio
  * is charged once, under its lock, and ->private then points to the filesystem
- * for ramfs_free_folio(). Reading a hole may exceed the limit: a read has no way
- * to report ENOSPC.
+ * for ramfs_free_folio(). A folio added by ->read_folio() may exceed the limit:
+ * a read has no way to report ENOSPC. read() adds none, and splice() only when a
+ * truncate removes the page it was about to use.
  */
 int ramfs_charge_folio(struct inode *inode, struct folio *folio, bool force)
 {
