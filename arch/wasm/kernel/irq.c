@@ -51,15 +51,18 @@ void wasm_set_timer_deadline(u64 deadline_ns)
 	__this_cpu_write(timer_deadline_ns, deadline_ns);
 }
 
-u64 wasm_get_timer_deadline(void)
+u64 wasm_get_timer_deadline(int cpu)
 {
-	return __this_cpu_read(timer_deadline_ns);
+	return READ_ONCE(*per_cpu_ptr(&timer_deadline_ns, cpu));
 }
+
+/* The boot cpu */
+atomic_t wasm_busy_cpus = ATOMIC_INIT(1);
 
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
-	u64 deadline = wasm_get_timer_deadline();
+	u64 deadline = wasm_get_timer_deadline(smp_processor_id());
 	unsigned int waits = 0;
 	s64 timeout_ns;
 	int ret;
@@ -74,6 +77,7 @@ void __cpuidle arch_cpu_idle(void)
 		return;
 	}
 
+	atomic_dec(&wasm_busy_cpus);
 	do {
 		s64 wait_ms = wasm_kernel_next_wait_ms(waits++);
 
@@ -94,6 +98,10 @@ void __cpuidle arch_cpu_idle(void)
 			&pending->summary.counter, 0, timeout_ns);
 	} while (ret == 2 /* timeout reached */);
 
+	/* The watchdog sleeps while there are none, see user_mode.c. */
+	if (atomic_inc_return(&wasm_busy_cpus) == 1)
+		__builtin_wasm_memory_atomic_notify(&wasm_busy_cpus.counter, 1);
+
 	raw_local_irq_enable();
 }
 
@@ -108,8 +116,8 @@ void __cpuidle arch_cpu_idle(void)
  * Poll the deadline on every entry to the kernel from user mode. An expired
  * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
  * hrtimer_interrupt, which expires the timer and makes the signal pending so it
- * is delivered on the way back to user space. Cooperative-only: a task that
- * never re-enters the kernel still cannot be preempted.
+ * is delivered on the way back to user space. If the task does not enter the
+ * kernel for longer, another worker polls, see user_mode.c.
  */
 void wasm_timer_check(void)
 {
@@ -168,7 +176,12 @@ unsigned long arch_local_save_flags(void)
 
 static void run_pending(struct pending_irqs *p)
 {
-	u64 summary = atomic64_xchg(&p->summary, 0);
+	u64 summary;
+
+	/* Every irq enable comes here, and a read costs far less than an xchg. */
+	if (!atomic64_read(&p->summary))
+		return;
+	summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
 		int word = __ffs64(summary);
@@ -188,8 +201,7 @@ static void run_pending(struct pending_irqs *p)
 static void run_irqs(void)
 {
 	run_pending(this_cpu_ptr(&irq_pending));
-	if (atomic64_read(&irq_unclaimed.summary))
-		run_pending(&irq_unclaimed);
+	run_pending(&irq_unclaimed);
 }
 
 __attribute__((export_name("trigger_irq_for_cpu"))) void
