@@ -6,7 +6,12 @@
 #define IPI_IRQ 1
 #define TIMER_IRQ 2
 #define FIRST_EXT_IRQ 3
-#define NR_IRQS 256
+/*
+ * Each virtio device takes an irq for config changes and one per queue, so
+ * this bounds how many devices a machine can have, about 500 disks. The
+ * pending bitmap in irq.c covers at most 64 * 64.
+ */
+#define NR_IRQS 1024
 
 int wasm_alloc_irq(void);
 void wasm_irq_prefer_idle_cpu(unsigned int irq);
