@@ -36,8 +36,6 @@ void wasm_import(kernel, terminate_machine)(
 void wasm_import(kernel, boot_console_write)(const char *msg, size_t len);
 void wasm_import(kernel, boot_console_close)(void);
 
-void *wasm_import(kernel, return_address)(int level);
-
 /* Unix time in nanoseconds, monotonically advancing during the host session. */
 unsigned long long wasm_import(kernel, get_now_nsec)(void);
 
