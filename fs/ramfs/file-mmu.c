@@ -28,6 +28,7 @@
 #include <linux/mm.h>
 #include <linux/ramfs.h>
 #include <linux/sched.h>
+#include <linux/filelock.h>
 
 #include "internal.h"
 
@@ -46,11 +47,14 @@ const struct file_operations ramfs_file_operations = {
 	.splice_read	= filemap_splice_read,
 	.splice_write	= iter_file_splice_write,
 	.llseek		= generic_file_llseek,
+	.setlease	= generic_setlease,
 	.get_unmapped_area	= ramfs_mmu_get_unmapped_area,
 };
 
 const struct inode_operations ramfs_file_inode_operations = {
 	.setattr	= simple_setattr,
-	.getattr	= simple_getattr,
+	.getattr	= ramfs_getattr,
 	.listxattr	= ramfs_listxattr,
+	.fileattr_get	= ramfs_fileattr_get,
+	.fileattr_set	= ramfs_fileattr_set,
 };

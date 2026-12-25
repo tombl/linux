@@ -19,6 +19,7 @@ struct pending_irqs {
 	atomic64_t summary;
 	atomic64_t words[NR_IRQS / 64];
 };
+static_assert(NR_IRQS % 64 == 0 && NR_IRQS / 64 <= 64);
 
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);

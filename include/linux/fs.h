@@ -3449,7 +3449,9 @@ static inline int iocb_flags(struct file *file)
 	int res = 0;
 	if (file->f_flags & O_APPEND)
 		res |= IOCB_APPEND;
-	if (file->f_flags & O_DIRECT)
+	/* Direct I/O pins user memory. Where that can't be done, use the page cache. */
+	if ((file->f_flags & O_DIRECT) &&
+	    !IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE))
 		res |= IOCB_DIRECT;
 	if (file->f_flags & O_DSYNC)
 		res |= IOCB_DSYNC;
