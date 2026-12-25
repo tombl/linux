@@ -2,24 +2,40 @@
 /*
  * Chunks: user code, each one whole wasm module. A program is a chunk.
  *
- * The kernel decides what a chunk may be and what it gets. The host compiles
- * it and makes instances of it when the kernel says so, without looking at what
- * it is.
+ * The kernel decides what a chunk may be and what it gets, and keeps track of
+ * it. The host compiles it under a handle that the kernel gives it, and makes
+ * instances of it where the kernel says, without looking at what it is.
  *
  * Each thread is an instance of its own, in a worker of its own, with its own
  * function table. All of them fill it with the same chunk, so a function
  * pointer means the same in every thread of a process, and in its forks.
+ *
+ * The cache keeps compiled chunks under the identity of their file's contents,
+ * so that running a program again skips reading, checking and compiling it.
+ * The page holds the modules, as only it outlives every worker: whoever
+ * compiles a chunk for the cache also hands it to the page, which says when it
+ * has it. The page then keeps it as long as anything has a reference to the
+ * chunk, which the cache does and so does every process that runs it.
  */
 
 #include <asm/chunk.h>
+#include <asm/irq.h>
 #include <asm/wasm_imports.h>
 #include <linux/cleanup.h>
+#include <linux/completion.h>
 #include <linux/fs.h>
+#include <linux/hashtable.h>
+#include <linux/interrupt.h>
+#include <linux/jhash.h>
+#include <linux/moduleparam.h>
+#include <linux/mount.h>
 #include <linux/refcount.h>
 #include <linux/sched.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/stat.h>
+#include <linux/workqueue.h>
 
 /* Engines stop at 10,000,000. */
 #define WASM_TABLE_SLOTS 10000000
@@ -51,10 +67,74 @@ enum wasm_type {
 /* The kind of a data segment that only the chunk's code puts in memory. */
 #define DATA_PASSIVE 1
 
+/* Most chunks cached, and most bytes of them, by their files' sizes. */
+static unsigned int cache_entries = 64;
+module_param(cache_entries, uint, 0644);
+static unsigned long cache_bytes = SZ_256M;
+module_param(cache_bytes, ulong, 0644);
+/* How long a chunk stays unused before it leaves the cache; 0 is for ever. */
+static unsigned int cache_idle_secs = 300;
+module_param(cache_idle_secs, uint, 0644);
+/* Execs that found their program compiled. */
+static unsigned long cache_hits;
+module_param(cache_hits, ulong, 0444);
+
+/*
+ * The identity of a file's contents: within one boot, two execs get the same
+ * key only if they read the same bytes.
+ *
+ * - The unique id of the oldest mount of the file's superblock. Device numbers
+ *   are reused after an unmount, and these ids are not. A mount pins its
+ *   superblock, so the numbers that follow cannot name another one's file.
+ * - What stat reports, which for an overlay describes the file that holds the
+ *   data, and the generation, which tells apart files that reuse a number.
+ * - The count of the inode's changes, where the filesystem keeps one. Its
+ *   times alone can repeat: within a clock tick, and when the clock is set.
+ */
+struct chunk_key {
+	u64 mnt_id;
+	u64 dev;
+	u64 ino;
+	u64 size;
+	u64 changes;
+	s64 mtime_sec;
+	s64 ctime_sec;
+	u32 mtime_nsec;
+	u32 ctime_nsec;
+	u32 generation;
+	u32 counts_changes;
+};
+
 struct wasm_chunk {
 	refcount_t ref;
+	/* The host's name for the module, never reused within a boot. */
+	u32 handle;
 	struct wasm_chunk_info info;
+
+	/* The rest is for the cache. In chunks while a key finds it. */
+	struct hlist_node node;
+	/* In publishing, then lru. */
+	struct list_head list;
+	struct chunk_key key;
+	/* Completed once the page holds the module, or its compile failed. */
+	struct completion done;
+	bool ready;
+	/* When it was last opened, in jiffies. */
+	unsigned long used;
+	struct wasm_publish publish;
 };
+
+static atomic_t last_handle;
+
+static DEFINE_SPINLOCK(cache_lock);
+static DEFINE_HASHTABLE(chunks, 7);
+/* Being compiled, or on their way to the page. */
+static LIST_HEAD(publishing);
+/* Ready ones, least recently used first, and how many that is. */
+static LIST_HEAD(lru);
+static unsigned int entries;
+static unsigned long bytes;
+static int publish_irq = -1;
 
 /*
  * What a chunk may import. The kernel offers all of it to every chunk, and the
@@ -378,7 +458,8 @@ static int check_chunk(struct file *file, u32 file_size,
 /* The most bytes of a file to copy at once on their way to the host. */
 #define COMPILE_BYTES SZ_256K
 
-static int compile(struct file *file, u32 size)
+static int compile(struct wasm_chunk *chunk, struct file *file, u32 size,
+		   struct wasm_publish *publish)
 {
 	void *buffer __free(kfree) = kmalloc(min_t(u32, size, COMPILE_BYTES),
 					     GFP_KERNEL);
@@ -395,34 +476,39 @@ static int compile(struct file *file, u32 size)
 
 		if (n <= 0)
 			return n < 0 ? n : -EIO;
-		ret = wasm_user_compile(buffer, offset, n, size);
+		ret = wasm_user_compile(chunk->handle, buffer, offset, n, size,
+					publish);
 	}
 	return ret;
 }
 
-/*
- * Checks and compiles the chunk that a file holds. This worker then holds the
- * module, until it compiles another or drops its next space.
- */
-struct wasm_chunk *wasm_chunk_open(struct file *file)
+/* Fills in key. Returns false if a change to the file could leave it alone. */
+static bool get_key(struct file *file, const struct kstat *stat,
+		    struct chunk_key *key)
 {
-	struct wasm_chunk *chunk __free(kfree) = NULL;
-	struct kstat stat;
-	int ret;
+	const u32 want = STATX_INO | STATX_MTIME | STATX_CTIME;
 
-	ret = vfs_getattr(&file->f_path, &stat, STATX_SIZE,
-			  AT_STATX_SYNC_AS_STAT);
-	if (ret)
-		return ERR_PTR(ret);
-	if (stat.size > WASM_CHUNK_MAX_SIZE)
-		return ERR_PTR(-EFBIG);
-	chunk = kzalloc_obj(*chunk, GFP_KERNEL);
-	if (!chunk)
-		return ERR_PTR(-ENOMEM);
-	refcount_set(&chunk->ref, 1);
-	ret = check_chunk(file, stat.size, &chunk->info) ?:
-	      compile(file, stat.size);
-	return ret ? ERR_PTR(ret) : no_free_ptr(chunk);
+	if ((stat->result_mask & want) != want)
+		return false;
+	key->mnt_id = sb_oldest_mnt_id(file->f_path.mnt->mnt_sb);
+	key->dev = stat->dev;
+	key->ino = stat->ino;
+	key->size = stat->size;
+	key->mtime_sec = stat->mtime.tv_sec;
+	key->mtime_nsec = stat->mtime.tv_nsec;
+	key->ctime_sec = stat->ctime.tv_sec;
+	key->ctime_nsec = stat->ctime.tv_nsec;
+	key->generation = d_real_inode(file->f_path.dentry)->i_generation;
+	if (stat->result_mask & STATX_CHANGE_COOKIE) {
+		key->changes = stat->change_cookie;
+		key->counts_changes = true;
+		return true;
+	}
+	/*
+	 * Another change could get the times of the last one until the clock
+	 * that stamped it, which may be a server's, has clearly moved on.
+	 */
+	return key->ctime_sec + 2 < ktime_get_real_seconds();
 }
 
 struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk)
@@ -433,8 +519,200 @@ struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk)
 
 void wasm_chunk_put(struct wasm_chunk *chunk)
 {
-	if (refcount_dec_and_test(&chunk->ref))
-		kfree(chunk);
+	if (!refcount_dec_and_test(&chunk->ref))
+		return;
+	if (chunk->ready)
+		wasm_kernel_module_drop(chunk->handle);
+	kfree(chunk);
+}
+
+/* Drops the cache's references to chunks that have left it. */
+static void put_chunks(struct list_head *gone)
+{
+	struct wasm_chunk *chunk, *next;
+
+	list_for_each_entry_safe(chunk, next, gone, list)
+		wasm_chunk_put(chunk);
+}
+
+static void evict(struct wasm_chunk *chunk, struct list_head *gone)
+{
+	hash_del(&chunk->node);
+	list_move_tail(&chunk->list, gone);
+	entries--;
+	bytes -= chunk->key.size;
+}
+
+/* Evicts chunks that have gone unused, and looks again while any remain. */
+static void expire_chunks(struct work_struct *work);
+static DECLARE_DELAYED_WORK(expiry, expire_chunks);
+
+static void expire_chunks(struct work_struct *work)
+{
+	unsigned long idle = secs_to_jiffies(READ_ONCE(cache_idle_secs));
+	struct wasm_chunk *chunk, *next;
+	LIST_HEAD(gone);
+
+	if (!idle)
+		return;
+	scoped_guard(spinlock_irq, &cache_lock) {
+		list_for_each_entry_safe(chunk, next, &lru, list) {
+			if (time_before(jiffies, chunk->used + idle))
+				break;
+			evict(chunk, &gone);
+		}
+		if (entries)
+			schedule_delayed_work(&expiry, idle / 2 + 1);
+	}
+	put_chunks(&gone);
+}
+
+/* The page holds one or more of the chunks in publishing. */
+static irqreturn_t publish_interrupt(int irq, void *dev_id)
+{
+	struct wasm_chunk *chunk, *next;
+	LIST_HEAD(gone);
+
+	scoped_guard(spinlock_irqsave, &cache_lock) {
+		list_for_each_entry_safe(chunk, next, &publishing, list) {
+			if (!smp_load_acquire(&chunk->publish.published))
+				continue;
+			chunk->ready = true;
+			chunk->used = jiffies;
+			list_move_tail(&chunk->list, &lru);
+			entries++;
+			bytes += chunk->key.size;
+			complete_all(&chunk->done);
+		}
+		list_for_each_entry_safe(chunk, next, &lru, list) {
+			if (entries <= READ_ONCE(cache_entries) &&
+			    bytes <= READ_ONCE(cache_bytes))
+				break;
+			evict(chunk, &gone);
+		}
+		if (entries && cache_idle_secs)
+			schedule_delayed_work(&expiry,
+					      secs_to_jiffies(cache_idle_secs) / 2 + 1);
+	}
+	put_chunks(&gone);
+	return IRQ_HANDLED;
+}
+
+/*
+ * Returns the cached chunk that has fresh's key, or NULL if the caller is to
+ * compile fresh. That is then in the cache, unless another task failed to
+ * compile the same file. A task sleeps while another compiles what it needs.
+ */
+static struct wasm_chunk *find_or_add(struct wasm_chunk *fresh, bool *added)
+{
+	u32 hash = jhash(&fresh->key, sizeof(fresh->key), 0);
+	struct wasm_chunk *chunk;
+
+	scoped_guard(spinlock_irq, &cache_lock) {
+		hash_for_each_possible(chunks, chunk, node, hash) {
+			if (memcmp(&chunk->key, &fresh->key, sizeof(chunk->key)))
+				continue;
+			wasm_chunk_get(chunk);
+			/* Also if the compile that it waits for fails. */
+			cache_hits++;
+			if (!chunk->ready)
+				goto wait;
+			chunk->used = jiffies;
+			list_move_tail(&chunk->list, &lru);
+			return chunk;
+		}
+		/* The cache's. */
+		wasm_chunk_get(fresh);
+		fresh->publish.irq = publish_irq;
+		hash_add(chunks, &fresh->node, hash);
+		list_add_tail(&fresh->list, &publishing);
+		*added = true;
+		return NULL;
+	}
+wait:
+	if (wait_for_completion_killable(&chunk->done)) {
+		wasm_chunk_put(chunk);
+		return ERR_PTR(-EINTR);
+	}
+	if (chunk->ready)
+		return chunk;
+	wasm_chunk_put(chunk);
+	return NULL;
+}
+
+/*
+ * Returns the chunk that a file holds, from the cache or checked and compiled
+ * now, in which case this worker holds the module until it compiles another or
+ * drops its next space.
+ */
+struct wasm_chunk *wasm_chunk_open(struct file *file)
+{
+	struct wasm_chunk *chunk, *found;
+	bool added = false;
+	struct kstat stat;
+	int ret;
+
+	/*
+	 * FUSE keeps attributes for a while, in which a file that changed on
+	 * the server would still look the same, so ask for fresh ones. Exec
+	 * has checked permissions.
+	 */
+	ret = vfs_getattr_nosec(&file->f_path, &stat,
+				STATX_BASIC_STATS | STATX_CHANGE_COOKIE,
+				AT_STATX_FORCE_SYNC);
+	if (ret)
+		return ERR_PTR(ret);
+	if (stat.size > WASM_CHUNK_MAX_SIZE)
+		return ERR_PTR(-EFBIG);
+	chunk = kzalloc_obj(*chunk, GFP_KERNEL);
+	if (!chunk)
+		return ERR_PTR(-ENOMEM);
+	refcount_set(&chunk->ref, 1);
+	init_completion(&chunk->done);
+
+	if (publish_irq >= 0 && READ_ONCE(cache_entries) &&
+	    get_key(file, &stat, &chunk->key)) {
+		found = find_or_add(chunk, &added);
+		if (found) {
+			wasm_chunk_put(chunk);
+			return found;
+		}
+	}
+
+	chunk->handle = atomic_inc_return(&last_handle);
+	ret = check_chunk(file, stat.size, &chunk->info) ?:
+	      compile(chunk, file, stat.size, added ? &chunk->publish : NULL);
+	if (!ret)
+		return chunk;
+	if (added) {
+		scoped_guard(spinlock_irq, &cache_lock) {
+			hash_del(&chunk->node);
+			list_del(&chunk->list);
+		}
+		complete_all(&chunk->done);
+		wasm_chunk_put(chunk);
+	}
+	wasm_chunk_put(chunk);
+	return ERR_PTR(ret);
+}
+
+static int __init chunk_cache_init(void)
+{
+	int irq = wasm_alloc_irq();
+	int ret;
+
+	if (irq < 0)
+		return irq;
+	ret = request_irq(irq, publish_interrupt, 0, "chunk-cache", NULL);
+	if (!ret)
+		publish_irq = irq;
+	return ret;
+}
+device_initcall(chunk_cache_init);
+
+u32 wasm_chunk_handle(const struct wasm_chunk *chunk)
+{
+	return chunk->handle;
 }
 
 const struct wasm_chunk_info *wasm_chunk_info(const struct wasm_chunk *chunk)
@@ -468,8 +746,8 @@ int wasm_load_program(void)
 			.kind = imports[i].kind,
 			.function = (uintptr_t)imports[i].function,
 		};
-	ret = wasm_user_instantiate(chunk->info.table_min, offers,
-				    ARRAY_SIZE(offers));
+	ret = wasm_user_instantiate(chunk->handle, chunk->info.table_min,
+				    offers, ARRAY_SIZE(offers));
 	if (ret)
 		pr_warn_ratelimited("%s (%d): cannot load the program: error %d\n",
 				    current->comm, task_pid_nr(current), ret);
