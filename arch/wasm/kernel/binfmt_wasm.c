@@ -381,11 +381,24 @@ static bool exec_in_place(void)
  */
 static int load_interpreter(struct linux_binprm *bprm, const char *path)
 {
+	struct wasm_chunk_info info;
+	struct wasm_chunk *image;
 	struct file *interpreter;
+	int ret;
 
 	/* A loader has no loader, and there is one AT_EXECFD. */
 	if (bprm->executable || bprm->have_execfd)
 		return -ENOEXEC;
+	image = wasm_chunk_find(bprm->file);
+	bprm->mm->context.image = image;
+	ret = image ? 0 : wasm_read_info(bprm->file, &info);
+	if (ret)
+		return ret;
+	if (image)
+		info = *wasm_chunk_info(image);
+	if (!info.memory)
+		return -ENOEXEC;
+	bprm->mm->context.image_memory_max = info.memory_max;
 	interpreter = open_exec(path);
 	if (IS_ERR(interpreter))
 		return PTR_ERR(interpreter);
@@ -394,7 +407,6 @@ static int load_interpreter(struct linux_binprm *bprm, const char *path)
 	/* Its set-user-ID bits count, and not the loader's. */
 	bprm->execfd_creds = 1;
 	bprm->mm->context.dynamic = true;
-	bprm->mm->context.image = wasm_chunk_find(bprm->file);
 	return 0;
 }
 
@@ -429,6 +441,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	}
 	info = wasm_chunk_info(chunk);
 	maximum = min(info->memory_max, user_memory_limit_pages());
+	/* A loader takes as much as any program may ask for. */
+	if (bprm->mm->context.image_memory_max)
+		maximum = min(maximum, bprm->mm->context.image_memory_max);
 	if (maximum < info->memory_min) {
 		ret = -ENOMEM;
 		goto err;

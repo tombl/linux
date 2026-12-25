@@ -70,6 +70,8 @@ typedef struct {
 	 * one.
 	 */
 	struct wasm_chunk *image;
+	/* The most pages of memory that program asks for, until it runs. */
+	u32 image_memory_max;
 	/* What the process has mapped into the rest. */
 	struct wasm_table table;
 } mm_context_t;
