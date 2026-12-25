@@ -12,6 +12,25 @@
 
 #include "internal.h"
 
+#ifdef CONFIG_WASM
+#include <asm/remote_vm.h>
+#endif
+
+/*
+ * A program's memory on wasm, which is outside the kernel's and has no vma. A
+ * program that reads its own figures may have grown since it was last counted.
+ */
+static unsigned long user_rss(struct mm_struct *mm)
+{
+#ifdef CONFIG_WASM
+	if (mm == current->mm)
+		wasm_account_user_memory();
+	return get_mm_rss(mm);
+#else
+	return 0;
+#endif
+}
+
 /*
  * Logic: we've got two memory sums for each process, "shared", and
  * "non-shared". Shared memory may get counted more than once, for
@@ -77,19 +96,20 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
 		"Shared:\t%8lu bytes\n",
 		bytes, slack, sbytes);
 
-	/* a program's memory is outside the kernel's, see wasm_account_user_memory() */
-	if (IS_ENABLED(CONFIG_WASM))
+	if (IS_ENABLED(CONFIG_WASM)) {
+		unsigned long rss = user_rss(mm);
+
 		seq_printf(m, "VmHWM:\t%8lu kB\nVmRSS:\t%8lu kB\n",
 			   get_mm_hiwater_rss(mm) << (PAGE_SHIFT - 10),
-			   get_mm_rss(mm) << (PAGE_SHIFT - 10));
+			   rss << (PAGE_SHIFT - 10));
+	}
 }
 
 unsigned long task_vsize(struct mm_struct *mm)
 {
 	VMA_ITERATOR(vmi, mm, 0);
 	struct vm_area_struct *vma;
-	unsigned long vsize = IS_ENABLED(CONFIG_WASM) ?
-		get_mm_rss(mm) << PAGE_SHIFT : 0;
+	unsigned long vsize = user_rss(mm) << PAGE_SHIFT;
 
 	mmap_read_lock(mm);
 	for_each_vma(vmi, vma)
@@ -124,8 +144,7 @@ unsigned long task_statm(struct mm_struct *mm,
 	mmap_read_unlock(mm);
 	size >>= PAGE_SHIFT;
 	size += *text + *data;
-	if (IS_ENABLED(CONFIG_WASM))
-		size += get_mm_rss(mm);
+	size += user_rss(mm);
 	*resident = size;
 	return size;
 }
