@@ -328,14 +328,12 @@ EXPORT_SYMBOL(vunmap);
 
 void *vm_map_ram(struct page **pages, unsigned int count, int node)
 {
-	BUG();
-	return NULL;
+	return vmap(pages, count, VM_MAP, PAGE_KERNEL);
 }
 EXPORT_SYMBOL(vm_map_ram);
 
 void vm_unmap_ram(const void *mem, unsigned int count)
 {
-	BUG();
 }
 EXPORT_SYMBOL(vm_unmap_ram);
 

@@ -295,9 +295,6 @@ static int check_memfd_seals(struct file *memfd)
 {
 	int seals;
 
-	if (!shmem_file(memfd) && !is_file_hugepages(memfd))
-		return -EBADFD;
-
 	seals = memfd_fcntl(memfd, F_GET_SEALS, 0);
 	if (seals == -EINVAL)
 		return -EBADFD;
