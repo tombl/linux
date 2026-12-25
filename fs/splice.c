@@ -1440,6 +1440,37 @@ static ssize_t __do_splice(struct file *in, loff_t __user *off_in,
 	return ret;
 }
 
+/*
+ * Gets references to the pages of a program's buffer, as iov_iter_get_pages2()
+ * does. Where the kernel can't reach those pages, it copies them to new ones.
+ */
+static ssize_t get_user_buffer(struct iov_iter *from, struct page **pages,
+			       unsigned int maxpages, size_t *start)
+{
+	ssize_t copied = 0;
+	unsigned int n;
+
+	if (!IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE))
+		return iov_iter_get_pages2(from, pages, ~0UL, maxpages, start);
+
+	*start = 0;
+	for (n = 0; n < maxpages && iov_iter_count(from); n++) {
+		size_t size = min(iov_iter_count(from), PAGE_SIZE);
+		size_t ret;
+
+		pages[n] = alloc_page(GFP_USER);
+		if (!pages[n])
+			return copied ? copied : -ENOMEM;
+		ret = copy_page_from_iter(pages[n], 0, size, from);
+		copied += ret;
+		if (!ret)
+			put_page(pages[n]);
+		if (ret < size)
+			return copied ? copied : -EFAULT;
+	}
+	return copied;
+}
+
 static ssize_t iter_to_pipe(struct iov_iter *from,
 			    struct pipe_inode_info *pipe,
 			    unsigned int flags)
@@ -1457,7 +1488,7 @@ static ssize_t iter_to_pipe(struct iov_iter *from,
 		size_t start;
 		int i, n;
 
-		left = iov_iter_get_pages2(from, pages, ~0UL, 16, &start);
+		left = get_user_buffer(from, pages, 16, &start);
 		if (left <= 0) {
 			ret = left;
 			break;
