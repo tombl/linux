@@ -83,11 +83,11 @@ struct ipc_namespace {
 extern struct ipc_namespace init_ipc_ns;
 extern spinlock_t mq_lock;
 
-#ifdef CONFIG_SYSVIPC
+#ifdef CONFIG_SYSVIPC_SHM
 extern void shm_destroy_orphaned(struct ipc_namespace *ns);
-#else /* CONFIG_SYSVIPC */
+#else /* CONFIG_SYSVIPC_SHM */
 static inline void shm_destroy_orphaned(struct ipc_namespace *ns) {}
-#endif /* CONFIG_SYSVIPC */
+#endif /* CONFIG_SYSVIPC_SHM */
 
 #ifdef CONFIG_POSIX_MQUEUE
 extern int mq_init_ns(struct ipc_namespace *ns);

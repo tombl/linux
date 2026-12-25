@@ -479,6 +479,12 @@ config SYSVIPC
 	  section 6.4 of the Linux Programmer's Guide, available from
 	  <http://www.tldp.org/guides.html>.
 
+config SYSVIPC_SHM
+	def_bool y
+	depends on SYSVIPC
+	# Attaching a segment takes memory that two programs can address.
+	depends on !ARCH_NOMMU_PER_MM_ADDRESS_SPACE
+
 config SYSVIPC_SYSCTL
 	bool
 	depends on SYSVIPC
