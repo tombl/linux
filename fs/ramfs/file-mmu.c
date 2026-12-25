@@ -25,6 +25,7 @@
  */
 
 #include <linux/fs.h>
+#include <linux/iversion.h>
 #include <linux/mm.h>
 #include <linux/ramfs.h>
 #include <linux/sched.h>
@@ -37,6 +38,19 @@ static unsigned long ramfs_mmu_get_unmapped_area(struct file *file,
 		unsigned long flags)
 {
 	return mm_get_unmapped_area(file, addr, len, pgoff, flags);
+}
+
+static int ramfs_mmu_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+			     struct iattr *ia)
+{
+	struct inode *inode = d_inode(dentry);
+	loff_t size = i_size_read(inode);
+	int ret;
+
+	ret = simple_setattr(idmap, dentry, ia);
+	if (!ret && (ia->ia_valid & ATTR_SIZE) && ia->ia_size != size)
+		inode_inc_iversion(inode);
+	return ret;
 }
 
 const struct file_operations ramfs_file_operations = {
@@ -52,7 +66,7 @@ const struct file_operations ramfs_file_operations = {
 };
 
 const struct inode_operations ramfs_file_inode_operations = {
-	.setattr	= simple_setattr,
+	.setattr	= ramfs_mmu_setattr,
 	.getattr	= ramfs_getattr,
 	.listxattr	= ramfs_listxattr,
 	.fileattr_get	= ramfs_fileattr_get,
