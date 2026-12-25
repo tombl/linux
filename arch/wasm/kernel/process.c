@@ -250,12 +250,39 @@ static void __noreturn run_user(void)
 	kernel_trap(regs);
 }
 
+/* The host asks for this with /chosen/limit-sleep. */
+bool wasm_limit_sleep __ro_after_init;
+
+/*
+ * How long a worker that is about to sleep may do so before it asks again, or
+ * -1 for ever. sleeps counts the times it has asked since it last had work.
+ *
+ * WebKit needs a limit. It collects garbage with threads that all workers
+ * share, and a worker that sleeps in the middle of its own collection keeps
+ * them, so that a collection which another worker or the page waits for never
+ * ends. A worker's collection goes on when it calls the host and the host
+ * allocates, which such a host does in get_now_nsec().
+ */
+s64 wasm_sleep_limit_ns(unsigned int sleeps)
+{
+	unsigned int ms;
+
+	if (!wasm_limit_sleep)
+		return -1;
+
+	wasm_kernel_get_now_nsec();
+	/* 20 ms three times lets a collection finish, then ever less often. */
+	ms = sleeps < 3 ? 20 : min(20U << min(sleeps - 2, 8U), 5000U);
+	return (s64)ms * NSEC_PER_MSEC;
+}
+
 struct task_struct *__switch_to(struct task_struct *from,
 				struct task_struct *to)
 {
 	struct thread_info *from_info = task_thread_info(from);
 	struct thread_info *to_info = task_thread_info(to);
 	struct task_struct *prev;
+	unsigned int sleeps = 0;
 	int cpu, other_cpu;
 
 	/* it may have grown since the last tick, and takes none while it sleeps */
@@ -323,7 +350,7 @@ struct task_struct *__switch_to(struct task_struct *from,
 		__builtin_wasm_memory_atomic_wait32(
 			&from_info->running_cpu.counter,
 			/* block if the value is: */ WASM_CPU_PARKED,
-			/* timeout: */ -1);
+			/* timeout: */ wasm_sleep_limit_ns(sleeps++));
 	}
 
 	BUG_ON(cpu >= nr_cpu_ids || cpu != from_info->cpu);
@@ -346,6 +373,8 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	void *fn_arg = args->fn_arg;
 	struct thread_info *info = task_thread_info(task);
 	struct task_struct *prev, *spawner;
+	unsigned int sleeps = 0;
+	s64 limit_ns;
 	int cpu, ret;
 
 	// early_printk("                       waiting cpu=%i task=%p in entry\n",
@@ -368,11 +397,13 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 		}
 
 		BUG_ON(cpu != WASM_CPU_PARKED);
+		limit_ns = wasm_sleep_limit_ns(sleeps++);
 		ret = __builtin_wasm_memory_atomic_wait32(
 			&info->running_cpu.counter,
 			/* block if the value is: */ WASM_CPU_PARKED,
-			/* timeout: 1s */ 1000 * 1000 * 1000);
-		if (ret == 2 && atomic_read(&info->running_cpu) < 0)
+			/* timeout: */ limit_ns < 0 ? NSEC_PER_SEC : limit_ns);
+		if (ret == 2 && limit_ns < 0 &&
+		    atomic_read(&info->running_cpu) < 0)
 			early_printk("task %p %s %d is waiting for cpu in entry\n",
 				     task, task->comm, task->pid);
 	}
