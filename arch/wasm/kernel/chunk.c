@@ -174,7 +174,9 @@ static const struct {
 	{ "env", "__table_base", WASM_OFFER_NUMBER, { .number = TABLE_BASE } },
 	/*
 	 * What all code in a thread shares, as the toolchain has it: registers,
-	 * and what C++ and longjmp() throw. A chunk with its own uses that.
+	 * and what C++ and longjmp() throw. A static program has its own, so
+	 * a chunk that imports one of these cannot go with it; see
+	 * wasm_chunk_fits().
 	 */
 	{ "env", "__stack_pointer", WASM_OFFER_GLOBAL,
 	  { .number = STACK_POINTER } },
@@ -425,9 +427,11 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 		/* Immutable, and as wide as a pointer. */
 		return kind == GLOBAL && read_byte(r) == PTR && !read_byte(r);
 	case WASM_OFFER_GLOBAL:
+		info->shares = true;
 		/* Mutable, and as wide as a pointer. */
 		return kind == GLOBAL && read_byte(r) == PTR && read_byte(r) == 1;
 	case WASM_OFFER_TAG:
+		info->shares = true;
 		if (kind != TAG || read_byte(r))
 			return false;
 		break;
@@ -945,6 +949,18 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk)
 	return chunk->info.memory && chunk->info.table &&
 	       chunk->info.table_min > WASM_ENTRY_SLOT &&
 	       chunk->info.table_min <= WASM_TABLE_SLOTS;
+}
+
+/*
+ * Whether a chunk that uses the registers and tags of a thread gets the ones
+ * that the program uses. The loader of a dynamic program imports them, and a
+ * static program keeps its own to itself: the chunk would run on a stack at
+ * address 0, and neither would catch what the other throws.
+ */
+bool wasm_chunk_fits(const struct wasm_chunk *chunk,
+		     const struct wasm_chunk *program)
+{
+	return !chunk->info.shares || program->info.shares;
 }
 
 /*

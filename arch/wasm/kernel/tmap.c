@@ -500,6 +500,8 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 	if (IS_ERR(chunk))
 		return PTR_ERR(chunk);
 	m->chunk = chunk;
+	if (!wasm_chunk_fits(chunk, current->mm->context.program))
+		return -ENOEXEC;
 	return 0;
 }
 
