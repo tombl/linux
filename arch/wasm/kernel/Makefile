@@ -19,6 +19,7 @@ obj-y += \
 	stacktrace.o \
 	syscall.o \
 	time.o \
-	tmap.o
+	tmap.o \
+	user_mode.o
 
 obj-$(CONFIG_SMP) += smp.o

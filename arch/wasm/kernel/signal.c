@@ -1,5 +1,7 @@
+#include <asm/globals.h>
 #include <asm/remote_vm.h>
 #include <asm/tmap.h>
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -49,6 +51,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	 * the temporary mask of an interrupted sigsuspend, ppoll or pselect.
 	 */
 	sigset_t saved_mask = *sigmask_to_save();
+	void *saved_user_sp = ti->user_sp;
 	int result;
 
 	/*
@@ -68,6 +71,7 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 	exit_to_user_mode();
 	local_irq_enable();
 
+	ti->user_sp = get_stack_pointer();
 	if (sa->sa_flags & SA_SIGINFO) {
 		const kernel_siginfo_t *previous = ti->active_siginfo;
 		int previous_result = ti->siginfo_result;
@@ -75,17 +79,22 @@ static void call_signal_handler(struct ksignal *ksig, struct pt_regs *regs)
 		ti->active_siginfo = &ksig->info;
 		/* Until the trampoline asks for it. */
 		ti->siginfo_result = -EINVAL;
+		wasm_enter_user(ti);
 		result = wasm_user_call_siginfo_handler(
 			(uintptr_t)sa->sa_restorer, (uintptr_t)sa->sa_handler,
 			ksig->sig);
+		wasm_enter_kernel(ti);
 		if (result == WASM_HANDLER_RETURNED)
 			result = ti->siginfo_result;
 		ti->active_siginfo = previous;
 		ti->siginfo_result = previous_result;
 	} else {
+		wasm_enter_user(ti);
 		result = wasm_user_call_signal_handler(
 			(uintptr_t)sa->sa_handler, ksig->sig);
+		wasm_enter_kernel(ti);
 	}
+	ti->user_sp = saved_user_sp;
 
 	local_irq_disable();
 	enter_from_user_mode(regs);
@@ -131,11 +140,15 @@ void wasm_finish_handler_escape(void)
 int wasm_copy_active_siginfo(siginfo_t __user *to)
 {
 	struct thread_info *ti = current_thread_info();
+	int ret = -EINVAL;
 
-	if (!ti->active_siginfo)
-		return -EINVAL;
-	ti->siginfo_result = copy_siginfo_to_user(to, ti->active_siginfo);
-	return ti->siginfo_result;
+	wasm_enter_kernel(ti);
+	if (ti->active_siginfo) {
+		ret = copy_siginfo_to_user(to, ti->active_siginfo);
+		ti->siginfo_result = ret;
+	}
+	wasm_enter_user(ti);
+	return ret;
 }
 
 void arch_do_signal_or_restart(struct pt_regs *regs)

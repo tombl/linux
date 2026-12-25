@@ -345,7 +345,7 @@ static int spawn_exec_successor(struct linux_binprm *bprm, const u32 *handles,
 				u32 nr_handles, u32 minimum_pages,
 				u32 maximum_pages)
 {
-	struct wasm_spawn_wait wait = {
+	struct wasm_worker_wait wait = {
 		.handles = handles,
 		.nr_handles = nr_handles,
 		.minimum_pages = minimum_pages,

@@ -193,12 +193,18 @@ static void prune(struct wasm_table *table, u32 seq)
 }
 
 /*
- * Whether a thread may be running user code. One that is not on a cpu is in the
- * kernel, as nothing preempts userspace.
+ * Whether a thread may be running user code. One that is not on a cpu may too:
+ * an interrupt can take its cpu away while its worker computes on, see
+ * user_mode.c.
  */
 static bool may_run_user_code(struct task_struct *task)
 {
-	return task_curr(task);
+	if (task_curr(task))
+		return true;
+	/* A task is borrowed before it leaves the cpu. */
+	smp_rmb();
+	return READ_ONCE(task_thread_info(task)->flags) &
+	       (_TIF_USER_MODE | _TIF_USER_BORROWED);
 }
 
 /*

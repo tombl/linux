@@ -16,7 +16,7 @@
 int wasm_alloc_irq(void);
 void wasm_irq_prefer_idle_cpu(unsigned int irq);
 void wasm_free_irq(int irq);
-u64 wasm_get_timer_deadline(void);
+u64 wasm_get_timer_deadline(int cpu);
 void wasm_timer_check(void);
 
 #include <asm-generic/irq.h>

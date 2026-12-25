@@ -1,5 +1,6 @@
 #include <asm/globals.h>
 #include <asm/sysmem.h>
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <linux/cpu.h>
 #include <linux/cpuhotplug.h>
@@ -9,6 +10,7 @@
 #include <linux/irqreturn.h>
 #include <linux/of_fdt.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/seq_file.h>
 
 static void noinline_for_stack secondary_entry_inner(struct task_struct *idle)
@@ -17,6 +19,7 @@ static void noinline_for_stack secondary_entry_inner(struct task_struct *idle)
 	set_current_cpu(cpu);
 	set_current_task(idle);
 	atomic_set(&current_thread_info()->running_cpu, cpu);
+	wasm_watch_busy_cpu();
 
 	BUG_ON(cpu_online(cpu));
 
@@ -152,6 +155,9 @@ void smp_send_stop(void)
 void arch_smp_send_reschedule(int cpu)
 {
 	send_ipi_message(cpumask_of(cpu), IPI_RESCHEDULE);
+	/* kick_process() sends this so that a running task sees a signal. */
+	if (fatal_signal_pending(get_current_task_on(cpu)))
+		wasm_interrupt_user(cpu);
 }
 
 #ifdef CONFIG_IRQ_WORK
