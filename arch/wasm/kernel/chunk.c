@@ -119,6 +119,12 @@ struct wasm_chunk {
 	/* When it was last opened, in jiffies. */
 	unsigned long used;
 	struct wasm_publish publish;
+	/*
+	 * What a loader mapped for this program lately, by handle: the next
+	 * exec's worker starts with those that are still cached.
+	 */
+	u32 needs[WASM_IMAGE_CHUNKS - 2];
+	u32 nr_needs;
 };
 
 static atomic_t last_handle;
@@ -653,6 +659,19 @@ static irqreturn_t publish_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/* Finds a chunk that is in the cache, or on its way there. */
+static struct wasm_chunk *lookup(const struct chunk_key *key, u32 hash)
+{
+	struct wasm_chunk *chunk;
+
+	lockdep_assert_held(&cache_lock);
+	hash_for_each_possible(chunks, chunk, node, hash) {
+		if (!memcmp(&chunk->key, key, sizeof(*key)))
+			return chunk;
+	}
+	return NULL;
+}
+
 /*
  * Returns the cached chunk that has fresh's key, or NULL if the caller is to
  * compile fresh. That is then in the cache, unless another task failed to
@@ -664,9 +683,8 @@ static struct wasm_chunk *find_or_add(struct wasm_chunk *fresh, bool *added)
 	struct wasm_chunk *chunk;
 
 	scoped_guard(spinlock_irq, &cache_lock) {
-		hash_for_each_possible(chunks, chunk, node, hash) {
-			if (memcmp(&chunk->key, &fresh->key, sizeof(chunk->key)))
-				continue;
+		chunk = lookup(&fresh->key, hash);
+		if (chunk) {
 			wasm_chunk_get(chunk);
 			/* Also if the compile that it waits for fails. */
 			cache_hits++;
@@ -696,6 +714,59 @@ wait:
 }
 
 /*
+ * FUSE keeps attributes for a while, in which a file that changed on the server
+ * would still look the same, so this asks for fresh ones. The caller has checked
+ * permissions.
+ */
+static int stat_file(struct file *file, struct kstat *stat)
+{
+	return vfs_getattr_nosec(&file->f_path, stat,
+				 STATX_BASIC_STATS | STATX_CHANGE_COOKIE,
+				 AT_STATX_FORCE_SYNC);
+}
+
+/* Returns the chunk that a file holds if the page has it, or NULL. */
+struct wasm_chunk *wasm_chunk_find(struct file *file)
+{
+	struct chunk_key key = {};
+	struct wasm_chunk *chunk;
+	struct kstat stat;
+
+	if (stat_file(file, &stat) || !get_key(file, &stat, &key))
+		return NULL;
+	guard(spinlock_irq)(&cache_lock);
+	chunk = lookup(&key, jhash(&key, sizeof(key), 0));
+	return chunk && chunk->ready ? wasm_chunk_get(chunk) : NULL;
+}
+
+/* Notes that a process that runs image has mapped chunk. */
+void wasm_chunk_add_need(struct wasm_chunk *image, struct wasm_chunk *chunk)
+{
+	guard(spinlock_irq)(&cache_lock);
+	for (int i = 0; i < ARRAY_SIZE(image->needs); i++) {
+		if (image->needs[i] == chunk->handle)
+			return;
+	}
+	/* The oldest goes: it may be from before a library was replaced. */
+	image->needs[image->nr_needs++ % ARRAY_SIZE(image->needs)] =
+		chunk->handle;
+}
+
+/* Lists the handles of image and of what it needs, and returns how many. */
+u32 wasm_chunk_needs(struct wasm_chunk *image, u32 *handles, u32 max)
+{
+	u32 nr = 0;
+
+	guard(spinlock_irq)(&cache_lock);
+	handles[nr++] = image->handle;
+	for (int i = 0; i < ARRAY_SIZE(image->needs) && nr < max; i++) {
+		if (image->needs[i])
+			handles[nr++] = image->needs[i];
+	}
+	return nr;
+}
+
+/*
  * Returns the chunk that a file holds, from the cache or checked and compiled
  * now, in which case this worker holds the module until it compiles another or
  * drops its next space.
@@ -707,14 +778,7 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	struct kstat stat;
 	int ret;
 
-	/*
-	 * FUSE keeps attributes for a while, in which a file that changed on
-	 * the server would still look the same, so ask for fresh ones. Exec
-	 * has checked permissions.
-	 */
-	ret = vfs_getattr_nosec(&file->f_path, &stat,
-				STATX_BASIC_STATS | STATX_CHANGE_COOKIE,
-				AT_STATX_FORCE_SYNC);
+	ret = stat_file(file, &stat);
 	if (ret)
 		return ERR_PTR(ret);
 	if (stat.size > WASM_CHUNK_MAX_SIZE)

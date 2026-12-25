@@ -31,6 +31,8 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	/* A fork runs the same program. */
 	if (mm->context.program)
 		wasm_chunk_get(mm->context.program);
+	if (mm->context.image)
+		wasm_chunk_get(mm->context.image);
 	return 0;
 }
 
@@ -77,6 +79,8 @@ void wasm_destroy_context(struct mm_struct *mm)
 	wasm_table_destroy(mm);
 	if (mm->context.program)
 		wasm_chunk_put(mm->context.program);
+	if (mm->context.image)
+		wasm_chunk_put(mm->context.image);
 	WARN_ON_ONCE(mm->context.remote.accepting);
 	WARN_ON_ONCE(atomic_read(&mm->context.remote.state) !=
 		     WASM_REMOTE_IDLE);

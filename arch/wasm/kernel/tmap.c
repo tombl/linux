@@ -71,21 +71,28 @@ static void free_mapping(struct wasm_mapping *m)
 }
 
 /* Undoes a mapping in this thread's table, also one that was half made. */
-static void undo(struct wasm_mapping *m)
+static void undo(struct wasm_table *table, struct wasm_mapping *m)
 {
+	struct wasm_mapping *other;
+
 	wasm_user_clear(m->slot, m->slots);
+	/* The same file may be mapped twice, by way of the cache. */
+	list_for_each_entry(other, &table->log, node) {
+		if (!other->gone && other->chunk == m->chunk)
+			return;
+	}
 	wasm_user_module_drop(wasm_chunk_handle(m->chunk));
 }
 
 /* Makes or undoes a mapping in this thread's table. */
-static int apply(struct wasm_mapping *m)
+static int apply(struct wasm_table *table, struct wasm_mapping *m)
 {
 	int ret;
 
 	if (!m->chunk)
 		return 0;
 	if (m->gone) {
-		undo(m);
+		undo(table, m);
 		return 0;
 	}
 	ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data);
@@ -121,7 +128,7 @@ static int sync_locked(struct wasm_table *table)
 			break;
 	}
 	list_for_each_entry_continue(m, &table->log, node) {
-		ret = apply(m);
+		ret = apply(table, m);
 		if (ret)
 			goto fail;
 	}
@@ -299,7 +306,7 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 			fput(m->copy);
 		m->copy = NULL;
 		append(table, m);
-		apply(m);
+		apply(table, m);
 	}
 	WRITE_ONCE(current_thread_info()->table_seq, table->seq);
 	return 0;
@@ -379,11 +386,44 @@ static int may_map(struct file *file)
 	return security_mmap_file(file, PROT_READ | PROT_EXEC, MAP_PRIVATE);
 }
 
-/* Compiles the chunk that args describe. */
+/*
+ * Maps a whole file by way of the cache, and notes that the program needs it.
+ * Returns NULL if this worker did not get the module, as it only gets one that
+ * is cached when it starts, or if the file is open for writing: the cache takes
+ * a file that cannot change until it has been read.
+ */
+static struct wasm_chunk *get_cached(struct file *file)
+{
+	mm_context_t *context = &current->mm->context;
+	struct wasm_chunk *chunk;
+	struct file *program;
+
+	if (deny_write_access(file))
+		return NULL;
+	chunk = wasm_chunk_open(file);
+	allow_write_access(file);
+	if (IS_ERR(chunk))
+		return chunk;
+	if (context->image) {
+		wasm_chunk_add_need(context->image, chunk);
+	} else {
+		program = get_mm_exe_file(current->mm);
+		if (program && file_inode(program) == file_inode(file))
+			context->image = wasm_chunk_get(chunk);
+		if (program)
+			fput(program);
+	}
+	if (wasm_user_module_held(wasm_chunk_handle(chunk)))
+		return chunk;
+	wasm_chunk_put(chunk);
+	return NULL;
+}
+
+/* Compiles the chunk that args describe, unless it is there already. */
 static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 {
 	struct file *file __free(fput) = NULL;
-	struct wasm_chunk *chunk;
+	struct wasm_chunk *chunk = NULL;
 	struct file *copy;
 	int ret;
 
@@ -406,11 +446,18 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 	if (ret)
 		return ret;
 
-	copy = copy_chunk(args, file);
-	if (IS_ERR(copy))
-		return PTR_ERR(copy);
-	m->copy = copy;
-	chunk = wasm_chunk_open_uncached(copy);
+	/* Other threads would need a copy; see wasm_mapping. */
+	if (file && !args->offset &&
+	    args->length == i_size_read(file_inode(file)) &&
+	    atomic_read(&current->mm->mm_users) == 1)
+		chunk = get_cached(file);
+	if (!chunk) {
+		copy = copy_chunk(args, file);
+		if (IS_ERR(copy))
+			return PTR_ERR(copy);
+		m->copy = copy;
+		chunk = wasm_chunk_open_uncached(copy);
+	}
 	if (IS_ERR(chunk))
 		return PTR_ERR(chunk);
 	m->chunk = chunk;
@@ -465,10 +512,10 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	if (!ret)
 		ret = place_locked(table, m, args.slot, args.slots, fixed);
 	if (!ret) {
-		ret = apply(m);
+		ret = apply(table, m);
 		if (ret) {
 			mtree_erase(&table->tree, m->slot);
-			undo(m);
+			undo(table, m);
 		}
 	}
 	if (!ret) {

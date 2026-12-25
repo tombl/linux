@@ -65,6 +65,11 @@ typedef struct {
 	struct wasm_chunk *program;
 	/* Whether that is the loader of a dynamic program. */
 	bool dynamic;
+	/*
+	 * If so, the cached chunk of the program that it runs, once there is
+	 * one.
+	 */
+	struct wasm_chunk *image;
 	/* What the process has mapped into the rest. */
 	struct wasm_table table;
 } mm_context_t;
