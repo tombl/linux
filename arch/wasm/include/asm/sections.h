@@ -25,9 +25,13 @@ static inline bool is_kernel_core_data(unsigned long addr)
 	return addr >= (unsigned long)&__global_base &&
 		addr < (unsigned long)&__data_end;
 }
+/*
+ * Keeps kfree_const() from freeing a string literal. It covers writable
+ * static data too, as the kernel isn't told where .rodata ends.
+ */
 static inline bool is_kernel_rodata(unsigned long addr)
 {
-	return false;
+	return is_kernel_core_data(addr);
 }
 static inline bool is_kernel_inittext(unsigned long addr)
 {
