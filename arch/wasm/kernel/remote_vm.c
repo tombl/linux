@@ -247,7 +247,7 @@ int wasm_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		 * stalled for the duration of the remote access. The worker that
 		 * has the memory may need this cpu to get to its next syscall.
 		 */
-		wasm_timer_check();
+		wasm_timer_poll();
 		cond_resched();
 	}
 

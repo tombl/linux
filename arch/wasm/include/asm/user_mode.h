@@ -13,6 +13,7 @@ void wasm_interrupt_user(int cpu);
 /* For the watchdog, see user_mode.c. */
 void wasm_watch_busy_cpu(void);
 void wasm_watch_idle_cpu(void);
+bool wasm_watch_deadline(u64 deadline_ns);
 
 static __always_inline atomic_long_t *wasm_ti_flags(struct thread_info *ti)
 {

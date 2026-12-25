@@ -18,6 +18,16 @@ void wasm_irq_prefer_idle_cpu(unsigned int irq);
 void wasm_free_irq(int irq);
 u64 wasm_get_timer_deadline(int cpu);
 void wasm_timer_check(void);
+void wasm_timer_poll(void);
+
+/*
+ * The watchdog marks a deadline this long before it expires, so that a busy cpu
+ * is already reading the clock on each kernel entry when the deadline passes,
+ * even if the watchdog wakes up late.
+ */
+#define TIMER_DUE_LEAD_NS	(500 * NSEC_PER_USEC)
+
+u64 wasm_mark_timer_due(int cpu, u64 now);
 
 #include <asm-generic/irq.h>
 

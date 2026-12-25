@@ -27,7 +27,8 @@
  *
  * SIGKILL interrupts a cpu at once. Otherwise the watchdog does it, for a cpu
  * that has ignored its tick for TIMER_OVERDUE_NS. It is a worker of its own
- * that belongs to no cpu, as every cpu may be in such a loop.
+ * that belongs to no cpu, as every cpu may be in such a loop. It also tells a
+ * busy cpu when to look at the clock, see wasm_timer_check().
  */
 
 #include <asm/globals.h>
@@ -367,11 +368,23 @@ void wasm_interrupt_user(int cpu)
 
 /* How many cpus are not asleep in arch_cpu_idle(). The first is the boot cpu. */
 static atomic_t busy_cpus = ATOMIC_INIT(1);
+/* The watchdog sleeps on this. Bumped when there may be more for it to do. */
+static atomic_t watchdog_seq;
+/* When the watchdog looks again, or 0 while it waits for a busy cpu. */
+static atomic64_t watchdog_wake;
+static bool watchdog_ready;
+
+static void wake_watchdog(void)
+{
+	__builtin_wasm_memory_atomic_notify(&watchdog_seq.counter, 1);
+}
 
 void wasm_watch_busy_cpu(void)
 {
-	if (atomic_inc_return(&busy_cpus) == 1)
-		__builtin_wasm_memory_atomic_notify(&busy_cpus.counter, 1);
+	if (atomic_inc_return(&busy_cpus) == 1) {
+		atomic_inc(&watchdog_seq);
+		wake_watchdog();
+	}
 }
 
 void wasm_watch_idle_cpu(void)
@@ -379,32 +392,63 @@ void wasm_watch_idle_cpu(void)
 	atomic_dec(&busy_cpus);
 }
 
+/*
+ * Has the watchdog mark a new deadline of this cpu when it is due. False if
+ * there is no watchdog yet.
+ */
+bool wasm_watch_deadline(u64 deadline_ns)
+{
+	if (!smp_load_acquire(&watchdog_ready))
+		return false;
+
+	/*
+	 * The bump makes a watchdog that has not slept yet look again. One that
+	 * sleeps past the new deadline has to be woken.
+	 */
+	atomic_inc(&watchdog_seq);
+	if (deadline_ns - TIMER_DUE_LEAD_NS < atomic64_read(&watchdog_wake))
+		wake_watchdog();
+	return true;
+}
+
 static void noinline_for_stack watch_cpus(void)
 {
+	smp_store_release(&watchdog_ready, true);
+
 	for (;;) {
-		static int never;
-		u64 now, wake;
+		int seq = atomic_read(&watchdog_seq);
+		u64 now, wake = U64_MAX;
 		int cpu;
 
 		/* Costs nothing while all cpus are idle. */
-		while (!atomic_read(&busy_cpus))
+		if (!atomic_read(&busy_cpus)) {
+			atomic64_set(&watchdog_wake, 0);
 			__builtin_wasm_memory_atomic_wait32(
-				&busy_cpus.counter, 0, -1);
+				&watchdog_seq.counter, seq, -1);
+			continue;
+		}
 
 		now = wasm_kernel_get_now_nsec();
-		wake = now + TIMER_OVERDUE_NS;
 		for_each_online_cpu(cpu) {
-			u64 deadline = wasm_get_timer_deadline(cpu);
+			u64 next = wasm_mark_timer_due(cpu, now);
 
-			if (!deadline)
+			if (!next)
 				continue;
-			deadline += TIMER_OVERDUE_NS;
-			if ((s64)(deadline - now) <= 0)
+			if ((s64)(next - TIMER_DUE_LEAD_NS - now) > 0) {
+				next -= TIMER_DUE_LEAD_NS;
+			} else if ((s64)(next + TIMER_OVERDUE_NS - now) > 0) {
+				next += TIMER_OVERDUE_NS;
+			} else {
 				wasm_interrupt_user(cpu);
-			else
-				wake = min(wake, deadline);
+				next = now + TIMER_OVERDUE_NS;
+			}
+			wake = min(wake, next);
 		}
-		__builtin_wasm_memory_atomic_wait32(&never, 0, wake - now);
+
+		atomic64_set(&watchdog_wake, wake);
+		__builtin_wasm_memory_atomic_wait32(
+			&watchdog_seq.counter, seq,
+			wake == U64_MAX ? -1 : (s64)(wake - now));
 	}
 }
 

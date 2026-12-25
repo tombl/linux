@@ -26,7 +26,14 @@ static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
 /* irqs that found no idle cpu, for the first cpu that can take them */
 static struct pending_irqs irq_unclaimed;
-static DEFINE_PER_CPU(u64, timer_deadline_ns);
+
+/*
+ * The clockevent deadline of each cpu, in host nanoseconds, or 0 when none is
+ * armed. TIMER_DUE is a hint that the deadline is due or close, see
+ * wasm_timer_check().
+ */
+#define TIMER_DUE	BIT_ULL(63)
+static DEFINE_PER_CPU(atomic64_t, timer_deadline_ns);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
@@ -50,18 +57,35 @@ static bool unpend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
 
 void wasm_set_timer_deadline(u64 deadline_ns)
 {
-	__this_cpu_write(timer_deadline_ns, deadline_ns);
+	atomic64_t *timer = this_cpu_ptr(&timer_deadline_ns);
+
+	atomic64_set(timer, deadline_ns);
+	if (deadline_ns && !wasm_watch_deadline(deadline_ns))
+		atomic64_or(TIMER_DUE, timer);
 }
 
 u64 wasm_get_timer_deadline(int cpu)
 {
-	return READ_ONCE(*per_cpu_ptr(&timer_deadline_ns, cpu));
+	return atomic64_read(per_cpu_ptr(&timer_deadline_ns, cpu)) & ~TIMER_DUE;
+}
+
+/* Marks the deadline of @cpu if it is close, and returns it. */
+u64 wasm_mark_timer_due(int cpu, u64 now)
+{
+	atomic64_t *timer = per_cpu_ptr(&timer_deadline_ns, cpu);
+	u64 deadline = atomic64_read(timer);
+
+	if (deadline && !(deadline & TIMER_DUE) &&
+	    (s64)(deadline - TIMER_DUE_LEAD_NS - now) <= 0)
+		/* fails if the cpu armed a new deadline meanwhile */
+		atomic64_cmpxchg(timer, deadline, deadline | TIMER_DUE);
+	return deadline & ~TIMER_DUE;
 }
 
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
-	u64 deadline = __this_cpu_read(timer_deadline_ns);
+	u64 deadline = wasm_get_timer_deadline(smp_processor_id());
 	u64 now;
 	s64 timeout_ns;
 	int ret;
@@ -71,7 +95,7 @@ void __cpuidle arch_cpu_idle(void)
 	} else {
 		now = wasm_kernel_get_now_nsec();
 		if ((s64)(deadline - now) <= 0) {
-			__this_cpu_write(timer_deadline_ns, 0);
+			atomic64_set(this_cpu_ptr(&timer_deadline_ns), 0);
 			pend_irq(pending, TIMER_IRQ);
 			raw_local_irq_enable();
 			return;
@@ -95,11 +119,33 @@ void __cpuidle arch_cpu_idle(void)
 	wasm_watch_busy_cpu();
 
 	if (ret == 2 /* timeout reached */) {
-		__this_cpu_write(timer_deadline_ns, 0);
+		atomic64_set(this_cpu_ptr(&timer_deadline_ns), 0);
 		pend_irq(pending, TIMER_IRQ);
 	}
 
 	raw_local_irq_enable();
+}
+
+/*
+ * Raise TIMER_IRQ if this cpu's deadline has passed. Restoring the (enabled)
+ * irq state then runs hrtimer_interrupt, which expires the timer and, for
+ * example, makes a SIGALRM pending so that it is delivered on the way back to
+ * user space.
+ */
+void wasm_timer_poll(void)
+{
+	atomic64_t *timer = this_cpu_ptr(&timer_deadline_ns);
+	unsigned long flags;
+	u64 deadline;
+
+	local_irq_save(flags);
+	deadline = atomic64_read(timer) & ~TIMER_DUE;
+	if (deadline &&
+	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
+		atomic64_set(timer, 0);
+		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
+	}
+	local_irq_restore(flags);
 }
 
 /*
@@ -110,25 +156,17 @@ void __cpuidle arch_cpu_idle(void)
  * polling the deadline the hrtimer never fires while the task keeps running (or
  * spins in a tight syscall loop), so the signal is never delivered.
  *
- * Poll the deadline on every entry to the kernel from user mode. An expired
- * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
- * hrtimer_interrupt, which expires the timer and makes the signal pending so it
- * is delivered on the way back to user space. If the task does not enter the
- * kernel for longer, another worker polls, see user_mode.c.
+ * So every entry to the kernel from user mode polls the deadline. Reading the
+ * host's clock is most of the cost of a cheap syscall, though, so only a
+ * deadline marked TIMER_DUE is polled: the watchdog marks each one shortly
+ * before it expires. If the task does not enter the kernel for longer, another
+ * worker polls, see user_mode.c.
  */
 void wasm_timer_check(void)
 {
-	unsigned long flags;
-	u64 deadline;
-
-	local_irq_save(flags);
-	deadline = __this_cpu_read(timer_deadline_ns);
-	if (deadline &&
-	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
-		__this_cpu_write(timer_deadline_ns, 0);
-		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
-	}
-	local_irq_restore(flags);
+	/* A task in the kernel is not moved, so it stays on this cpu. */
+	if (atomic64_read(raw_cpu_ptr(&timer_deadline_ns)) & TIMER_DUE)
+		wasm_timer_poll();
 }
 
 /*
