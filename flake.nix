@@ -40,6 +40,7 @@
                   llvm.libllvm
 
                   wabt
+                  binaryen
                 ];
 
                 HOSTCC = "${llvm.clang}/bin/clang";
