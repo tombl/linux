@@ -17,6 +17,7 @@ obj-y += \
 	signal.o \
 	stacktrace.o \
 	syscall.o \
-	time.o
+	time.o \
+	user_mode.o
 
 obj-$(CONFIG_SMP) += smp.o
