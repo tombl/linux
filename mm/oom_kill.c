@@ -227,6 +227,13 @@ long oom_badness(struct task_struct *p, unsigned long totalpages)
 	 */
 	points = get_mm_rss_sum(p->mm) + get_mm_counter_sum(p->mm, MM_SWAPENTS) +
 		mm_pgtables_bytes(p->mm) / PAGE_SIZE;
+#ifdef CONFIG_WASM
+	/*
+	 * A program's memory is the host's, not part of the kernel's RAM, so
+	 * killing the program frees none of what ran out.
+	 */
+	points -= atomic_long_read(&p->mm->context.user_pages);
+#endif
 	task_unlock(p);
 
 	/* Normalize to oom_score_adj units */
