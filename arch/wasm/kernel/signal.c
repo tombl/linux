@@ -1,4 +1,5 @@
 #include <asm/remote_vm.h>
+#include <asm/tmap.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -140,6 +141,10 @@ int wasm_copy_active_siginfo(siginfo_t __user *to)
 void arch_do_signal_or_restart(struct pt_regs *regs)
 {
 	struct ksignal ksig;
+
+	/* A handler may be in a chunk that this thread has yet to map. */
+	if (test_thread_flag(TIF_TABLE_SYNC) && wasm_table_sync())
+		force_fatal_sig(SIGSEGV);
 
 	/*
 	 * Once a handler has escaped, run nothing more on this exit, not even
