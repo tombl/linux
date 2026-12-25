@@ -4,6 +4,7 @@
 #include <asm/irq.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 
 #define sys_sigaltstack sys_wasm_sigaltstack
@@ -28,14 +29,6 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 				     unsigned long arg5)
 {
 	struct pt_regs *regs = current_pt_regs();
-
-	/*
-	 * A start function, run by an exec in place before the exec commits,
-	 * gets no syscalls: they would act for the old image, nested in exec.
-	 * wasm_copy_active_siginfo() refuses it too.
-	 */
-	if (unlikely(current_thread_info()->exec_preparing))
-		return -ENOSYS;
 
 	regs->syscall_args[0] = arg0;
 	regs->syscall_args[1] = arg1;
@@ -119,7 +112,8 @@ void wasm_finish_handler_escape(void);
  * A signal handler that escaped through an exception, such as siglongjmp(),
  * left the kernel frames beneath it to finish normally. Its exception is
  * rethrown here, after the inner call has returned, so this frame keeps
- * nothing on the shadow stack.
+ * nothing on the shadow stack. It must not in any case before
+ * wasm_enter_kernel(), nor after wasm_enter_user().
  */
 __attribute__((export_name("syscall"))) long
 wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
@@ -129,12 +123,23 @@ wasm_syscall(long nr, unsigned long arg0, unsigned long arg1,
 	struct thread_info *ti = current_thread_info();
 	long ret;
 
+	/*
+	 * A start function, run by an exec in place before the exec commits,
+	 * gets no syscalls: they would act for the old image, nested in exec.
+	 * wasm_copy_active_siginfo() refuses it too.
+	 */
+	if (unlikely(ti->exec_preparing))
+		return -ENOSYS;
+
+	wasm_enter_kernel(ti);
 	ret = wasm_do_syscall(nr, arg0, arg1, arg2, arg3, arg4, arg5);
 	if (unlikely(ti->handler_escaped)) {
 		ti->handler_escaped = 0;
 		wasm_finish_handler_escape();
+		wasm_enter_user(ti);
 		wasm_user_rethrow();
 	}
+	wasm_enter_user(ti);
 	return ret;
 }
 
