@@ -30,6 +30,8 @@ struct wasm_chunk_info {
 	/* In 64 KiB pages. */
 	u32 memory_min, memory_max;
 	u32 table_min;
+	/* It imports a register or a tag that all code in a thread shares. */
+	bool shares;
 };
 
 struct wasm_chunk *wasm_chunk_open(struct file *file);
@@ -43,6 +45,8 @@ void wasm_chunk_put(struct wasm_chunk *chunk);
 u32 wasm_chunk_handle(const struct wasm_chunk *chunk);
 const struct wasm_chunk_info *wasm_chunk_info(const struct wasm_chunk *chunk);
 bool wasm_chunk_is_program(const struct wasm_chunk *chunk);
+bool wasm_chunk_fits(const struct wasm_chunk *chunk,
+		     const struct wasm_chunk *program);
 int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			   unsigned long data);
 int wasm_load_program(void);
