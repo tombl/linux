@@ -5,6 +5,7 @@
 #include <linux/sched.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <asm/mmu_context.h>
 #include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 
@@ -61,6 +62,23 @@ void wasm_account_user_memory(void)
 		set_user_pages(mm, pages);
 }
 
+static void put_chunks(struct mm_struct *mm)
+{
+	if (mm->context.program)
+		wasm_chunk_put(mm->context.program);
+	mm->context.program = NULL;
+}
+
+/*
+ * Nothing runs in mm any more. An idle cpu may borrow it until it runs another
+ * process, so what the page holds for it cannot wait for its context to go.
+ */
+void wasm_exit_mmap(struct mm_struct *mm)
+{
+	wasm_remote_mm_shutdown(mm);
+	put_chunks(mm);
+}
+
 void wasm_destroy_context(struct mm_struct *mm)
 {
 	/* before check_mm() looks for counts that were never undone */
@@ -68,8 +86,7 @@ void wasm_destroy_context(struct mm_struct *mm)
 	kfree(mm->context.exec_args);
 	if (mm->context.strings && refcount_dec_and_test(&mm->context.strings->refs))
 		kfree_sensitive(mm->context.strings);
-	if (mm->context.program)
-		wasm_chunk_put(mm->context.program);
+	put_chunks(mm);
 	WARN_ON_ONCE(mm->context.remote.accepting);
 	WARN_ON_ONCE(atomic_read(&mm->context.remote.state) !=
 		     WASM_REMOTE_IDLE);

@@ -49,6 +49,7 @@ enum wasm_user_memory {
 	WASM_USER_MEMORY_SHARE = 1,
 	WASM_USER_MEMORY_COPY = 2,
 	WASM_USER_MEMORY_EXEC = 3,
+	WASM_USER_MEMORY_BORROW = 4,
 };
 
 /* See asm/spawn.h. */
@@ -66,6 +67,9 @@ struct wasm_spawn_wait;
  * destination worker has completed its private snapshot; allocation failure is
  * -ENOMEM.
  *
+ * WASM_USER_MEMORY_BORROW is SHARE for another process, which probably execs
+ * soon: its worker also gets every module that the page holds.
+ *
  * WASM_USER_MEMORY_EXEC spawns the successor of the calling worker, with the
  * new space that wait describes. Success means the successor has allocated
  * its memory, and is waiting for user_exec_handoff() before it calls fn(arg).
@@ -78,28 +82,45 @@ int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
 
+/* Drops a module that the page holds. */
+void wasm_import(kernel, module_drop)(u32 handle);
+
 /*
- * User code. Each worker that runs it has a space: a memory, a function table,
- * and the module that fills the table. The kernel decides what goes where; see
+ * User code. The host holds modules, by the handles the kernel gives them, and
+ * a space for each worker that runs user code: a memory, a function table, and
+ * the module that fills the table. The kernel decides what goes where; see
  * chunk.c.
  */
 
 /*
- * Compiles a module of size bytes, which come in order, in one call or more.
- * The last returns the result: 0, -ENOEXEC or -ENOMEM. The module is for the
- * next new space.
+ * Says that the page holds a module: the host sets published to 1 and raises
+ * irq.
  */
-int wasm_import(user, compile)(const void *bytes, u32 offset, u32 len,
-			       u32 size);
+struct wasm_publish {
+	u32 irq;
+	u32 published;
+};
 
 /*
- * Makes a new space for this worker to enter, for the module it compiled last.
+ * Compiles a module of size bytes, which come in order, in one call or more.
+ * The last returns the result: 0, -ENOEXEC or -ENOMEM. This worker then holds
+ * the module until its next compile or space_drop(). With publish, the page
+ * holds it too, until module_drop().
+ */
+int wasm_import(user, compile)(u32 handle, const void *bytes, u32 offset,
+			       u32 len, u32 size, struct wasm_publish *publish);
+/* Whether this worker can make a space for a module. */
+bool wasm_import(user, module_held)(u32 handle);
+
+/*
+ * Makes a new space for this worker to enter, for a module that it holds.
  * Returns 0 or -ENOMEM.
  */
-int wasm_import(user, space_new)(u32 minimum_pages, u32 maximum_pages);
+int wasm_import(user, space_new)(u32 handle, u32 minimum_pages,
+				 u32 maximum_pages);
 /* Replaces this worker's space with the new one. */
 void wasm_import(user, space_enter)(void);
-/* Drops the compiled module and the new space, or ends the successor that has it. */
+/* Drops the new space, or ends the successor that has it. */
 void wasm_import(user, space_drop)(void);
 
 /*
@@ -122,10 +143,10 @@ struct wasm_offer {
 };
 
 /*
- * Instantiates the space's module, after growing the table to hold table_size
- * slots. Returns 0, -ENOEXEC or -ENOMEM.
+ * Instantiates a module in this worker's space, after growing the table to
+ * hold table_size slots. Returns 0, -ENOEXEC or -ENOMEM.
  */
-int wasm_import(user, instantiate)(u32 table_size,
+int wasm_import(user, instantiate)(u32 handle, u32 table_size,
 				   const struct wasm_offer *offers, u32 nr);
 /*
  * Calls a slot. Returns true if unwind() ended the call, so that the kernel
