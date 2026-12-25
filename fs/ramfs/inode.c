@@ -240,6 +240,10 @@ struct inode *ramfs_get_inode(struct super_block *sb,
 		case S_IFREG:
 			inode->i_op = &ramfs_file_inode_operations;
 			inode->i_fop = &ramfs_file_operations;
+#ifndef CONFIG_SHMEM
+			/* only memfd_create() lifts this */
+			*ramfs_seals(inode) = F_SEAL_SEAL;
+#endif
 			break;
 		case S_IFDIR:
 			inode->i_op = &ramfs_dir_inode_operations;

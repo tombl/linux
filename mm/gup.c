@@ -3451,7 +3451,7 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 	if (!memfd)
 		return -EINVAL;
 
-	if (!shmem_file(memfd) && !is_file_hugepages(memfd))
+	if (memfd_get_seals(memfd) < 0)
 		return -EINVAL;
 
 	if (end >= i_size_read(file_inode(memfd)))
