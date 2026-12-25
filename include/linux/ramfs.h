@@ -9,6 +9,14 @@ struct inode *ramfs_get_inode(struct super_block *sb, const struct inode *dir,
 extern int ramfs_init_fs_context(struct fs_context *fc);
 extern void ramfs_kill_sb(struct super_block *sb);
 
+#ifdef CONFIG_RAMFS_XATTR
+void ramfs_init(void);
+#else
+static inline void ramfs_init(void)
+{
+}
+#endif
+
 #ifdef CONFIG_MMU
 static inline int
 ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
@@ -17,6 +25,14 @@ ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 }
 #else
 extern int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize);
+#endif
+
+#ifndef CONFIG_SHMEM
+/* memfds are ramfs files, which keep their seals in the unused i_private */
+static inline unsigned int *ramfs_seals(struct inode *inode)
+{
+	return (unsigned int *)&inode->i_private;
+}
 #endif
 
 extern const struct fs_parameter_spec ramfs_fs_parameters[];

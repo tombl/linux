@@ -1,14 +1,18 @@
 #include <asm/delay.h>
 #include <asm/globals.h>
+#include <asm/irq.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
+#include <linux/ptrace.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/task.h>
+#include <linux/wait_bit.h>
 
 /*
  * A new task's worker may start long after copy_thread(), and copy_process()
@@ -40,6 +44,8 @@ struct task_bootstrap_args {
 	int (*fn)(void *);
 	void *fn_arg;
 	atomic_t state;
+	/* Holds a reference while it counts in spawner's spawns_pending. */
+	struct task_struct *spawner;
 	/* On bootstrap_orphans while CANCELLED. */
 	struct list_head orphan;
 };
@@ -73,15 +79,65 @@ static __always_inline void release_bootstrap(struct task_bootstrap_args *args)
 	__builtin_wasm_memory_atomic_notify(&args->state.counter, 1);
 }
 
-/* Undoes copy_thread() for a task that never ran: its fork failed. */
+/*
+ * A worker sends the worker it spawns its first message over a MessagePort
+ * that reaches the new worker through the page. If the sending worker closes
+ * before that message is delivered, Firefox drops it, though the port carries
+ * its queued messages with it, and the new task never runs. A task's worker
+ * closes when the task exits or hands itself to an exec successor, so wait
+ * then until every worker it spawned without waiting has run its task.
+ *
+ * A COPY clone or exec successor reports to a spawn wait before its spawner
+ * goes on, so only workers spawned with no wait count. One that a browser's
+ * worker limit holds back may need some worker to exit, possibly this one, so
+ * the wait is bounded.
+ */
+#define SPAWN_START_TIMEOUT (30 * HZ)
+
+void wasm_wait_for_spawns(void)
+{
+	atomic_t *pending = &current_thread_info()->spawns_pending;
+
+	if (!wait_var_event_timeout(pending, !atomic_read_acquire(pending),
+				    SPAWN_START_TIMEOUT))
+		pr_warn("%s (%d): closing its worker with %d spawned tasks yet to run\n",
+			current->comm, task_pid_nr(current),
+			atomic_read(pending));
+}
+
+/*
+ * Stops counting a spawned task in its spawner's spawns_pending, once it runs
+ * or once its fork fails. See wasm_wait_for_spawns().
+ */
+static void spawn_settled(struct task_struct *spawner)
+{
+	atomic_t *pending = &task_thread_info(spawner)->spawns_pending;
+
+	if (atomic_dec_and_test(pending))
+		wake_up_var(pending);
+	put_task_struct(spawner);
+}
+
+/*
+ * Undoes copy_thread() for a task that never ran: its fork failed. A task
+ * that exits calls this on itself, and its worker closes after.
+ */
 void exit_thread(struct task_struct *tsk)
 {
 	struct thread_info *info = task_thread_info(tsk);
 	struct task_bootstrap_args *args = info->bootstrap;
 
+	if (tsk == current)
+		wasm_wait_for_spawns();
 	if (!args)
 		return;
 	info->bootstrap = NULL;
+
+	/* The task never runs, so the spawner stops waiting for it now. */
+	if (args->spawner) {
+		spawn_settled(args->spawner);
+		args->spawner = NULL;
+	}
 
 	if (atomic_cmpxchg(&args->state, BOOTSTRAP_PENDING,
 			   BOOTSTRAP_CANCELLED) == BOOTSTRAP_PENDING) {
@@ -108,6 +164,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	*dst = *src;
 	atomic_set(&task_thread_info(dst)->running_cpu, WASM_CPU_PARKED);
 	task_thread_info(dst)->context_mm = NULL;
+	task_thread_info(dst)->released_mm = NULL;
 	task_thread_info(dst)->active_siginfo = NULL;
 	task_thread_info(dst)->handler_escaped = 0;
 	task_thread_info(dst)->exec_handoff = false;
@@ -115,29 +172,78 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
 	task_thread_info(dst)->exec_preparing = false;
+	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
 	return 0;
 }
 
 /*
- * Runs the task's user image until its entry point returns or faults. An exec
+ * User code trapped. A trap abandons the user stack, so nothing can resume:
+ * whatever a debugger or the signal's disposition says, the process dies.
+ * SIGSEGV has no fault address, as the host reports none.
+ */
+static void __noreturn user_trap(struct pt_regs *regs)
+{
+	struct ksignal ksig;
+
+	local_irq_disable();
+	enter_from_user_mode(regs);
+	local_irq_enable();
+
+	force_fatal_sig(SIGSEGV);
+	get_signal(&ksig);
+
+	/*
+	 * It returns if a debugger suppressed the signal, or if another thread
+	 * installed a handler in between, which must not run.
+	 */
+	do_group_exit(SIGSEGV);
+}
+
+/*
+ * Kernel code trapped during a syscall. That need not be a kernel bug: user and
+ * kernel code share the engine's call stack, which the program may have used
+ * up. So this ends the process as a trap in its own code would, rather than
+ * only the thread, as an oops does. Locks the syscall held stay locked.
+ */
+static void __noreturn kernel_trap(struct pt_regs *regs)
+{
+	pr_crit("%s[%d]: trapped in the kernel, in syscall %ld (irqs %s, preempt_count %#x)\n",
+		current->comm, task_pid_nr(current), regs->syscall_nr,
+		irqs_disabled() ? "off" : "on", preempt_count());
+
+	/* As in make_task_dead(). While in_interrupt(), no irq would run. */
+	preempt_count_set(PREEMPT_ENABLED);
+	local_irq_enable();
+
+	do_group_exit(SIGSEGV);
+}
+
+/*
+ * Runs the task's user image until its entry point returns or traps. An exec
  * in place abandons the old image's frames, including the kernel frames of a
  * syscall whose signal handler called execve, so restart the new image on the
  * kernel stack as this frame found it.
  */
 static void __noreturn run_user(void)
 {
+	struct pt_regs *regs = current_pt_regs();
 	void *sp = get_stack_pointer();
 
-	while (wasm_user_call())
+	for (;;) {
+		/* A new task may trap before a syscall has ever set this. */
+		regs->user_mode = 1;
+		if (!wasm_user_call())
+			break;
 		set_stack_pointer(sp);
+	}
 
-	// if we're here, either the thread returned from its entrypoint without exiting,
-	// or its entrypoint threw an error (likely either an `unreachable` instruction being
-	// executed, or an out of range memory access.)
-
-	local_irq_enable();
-	/* A fatal fault ends the whole process, not only the faulting thread. */
-	do_group_exit(SIGSEGV);
+	/*
+	 * The image trapped, or its entry point returned without exiting, which
+	 * has nowhere to return to either.
+	 */
+	if (user_mode(regs))
+		user_trap(regs);
+	kernel_trap(regs);
 }
 
 struct task_struct *__switch_to(struct task_struct *from,
@@ -172,9 +278,14 @@ struct task_struct *__switch_to(struct task_struct *from,
 
 	// pr_info("waiting cpu=%i task=%p in switch\n", cpu, from);
 
-	// this is set to true in do_task_dead:
-	if (wasm_get_thread_done())
+	/*
+	 * do_task_dead() sets this. The host may give this worker, with the same
+	 * instance, another task, which must not halt at its first switch.
+	 */
+	if (wasm_get_thread_done()) {
+		wasm_set_thread_done(false);
 		wasm_kernel_halt_worker();
+	}
 
 	/*
 	 * This task no longer owns a logical CPU. Service after publishing the
@@ -227,7 +338,7 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	int fn_ret;
 	void *fn_arg = args->fn_arg;
 	struct thread_info *info = task_thread_info(task);
-	struct task_struct *prev;
+	struct task_struct *prev, *spawner;
 	int cpu, ret;
 
 	// early_printk("                       waiting cpu=%i task=%p in entry\n",
@@ -266,6 +377,8 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	set_current_task(task);
 	wasm_service_remote_request(task);
 
+	/* Only exit_thread() clears it, for a task that never gets a cpu. */
+	spawner = args->spawner;
 	info->bootstrap = NULL;
 	kfree(args);
 
@@ -275,13 +388,18 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 
 	schedule_tail(prev);
 
+	if (spawner)
+		spawn_settled(spawner);
+
 	BUG_ON(!fn);
 
 	// callback returns when the kernel thread execs a process
 	fn_ret = fn(fn_arg);
 
-	if (current_thread_info()->exec_handoff)
+	if (current_thread_info()->exec_handoff) {
+		wasm_wait_for_spawns();
 		wasm_user_exec_handoff();
+	}
 
 	run_user();
 }
@@ -340,7 +458,6 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	wasm_service_remote_request(task);
 
 	syscall_exit_to_user_mode(regs);
-	regs->user_mode = 1;
 	run_user();
 }
 
@@ -358,6 +475,9 @@ void wasm_exec_entry(void *arg)
  * spawning task therefore sleeps on a completion and gives up its cpu, so the
  * tasks that would free a worker can run. The new worker stores its result
  * and raises spawn_irq; the handler completes every wait that has a result.
+ * spawn_irq goes to an idle cpu where there is one: its target could be
+ * running a long compute-bound process, and would hold every clone and exec
+ * in the machine until that process's next syscall.
  */
 static LIST_HEAD(spawn_waits);
 static DEFINE_SPINLOCK(spawn_waits_lock);
@@ -392,6 +512,7 @@ static int __init spawn_wait_init(void)
 		wasm_free_irq(irq);
 		return ret;
 	}
+	wasm_irq_prefer_idle_cpu(irq);
 	spawn_irq = irq;
 	return 0;
 }
@@ -490,11 +611,16 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 					     name_len, user_memory);
 		mutex_unlock(&current->mm->context.remote.mutex);
 	} else {
+		/* Counted until the task runs or its fork fails. */
+		bootstrap_args->spawner = get_task_struct(current);
+		atomic_inc(&current_thread_info()->spawns_pending);
 		ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args,
 					       name, name_len, user_memory,
 					       NULL);
 	}
 	if (ret) {
+		if (bootstrap_args->spawner)
+			spawn_settled(bootstrap_args->spawner);
 		kfree(bootstrap_args);
 		return ret;
 	}

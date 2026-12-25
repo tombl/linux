@@ -31,6 +31,8 @@ struct thread_info {
 	atomic_t running_cpu; // negative means unscheduled
 	/* The mm represented by this worker's local JS user context. */
 	struct mm_struct *context_mm;
+	/* The mm this task last finished with; see wasm_deactivate_mm(). */
+	struct mm_struct *released_mm;
 	unsigned long tp_value;
 	const struct kernel_siginfo *active_siginfo;
 	/* A signal handler escaped; rethrow on the way out of the syscall. */
@@ -48,6 +50,11 @@ struct thread_info {
 	bool borrowed_user_memory;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
+	/*
+	 * Workers this task's worker spawned whose tasks have yet to run. See
+	 * wasm_wait_for_spawns().
+	 */
+	atomic_t spawns_pending;
 };
 
 #ifndef current_thread_info
@@ -62,12 +69,14 @@ struct thread_info {
 		.cpu = 0,                            \
 		.running_cpu = ATOMIC_INIT(0),       \
 		.context_mm = NULL,                  \
+		.released_mm = NULL,                 \
 		.tp_value = U32_MAX,                 \
 		.active_siginfo = NULL,              \
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
 		.exec_preparing = false,             \
+		.spawns_pending = ATOMIC_INIT(0),    \
 	}
 
 #include <asm-generic/thread_info_tif.h>

@@ -6,6 +6,17 @@
 
 #include <linux/atomic.h>
 #include <linux/mutex.h>
+#include <linux/refcount.h>
+
+struct wasm_arg_strings {
+	refcount_t refs;
+	size_t args, env;
+	char data[];
+};
+
+struct mm_struct;
+ssize_t wasm_read_args(struct mm_struct *mm, bool env, char __user *buf,
+		       size_t count, loff_t *pos);
 
 struct wasm_exec_args;
 struct wasm_remote_request;
@@ -41,6 +52,9 @@ typedef struct {
 
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
+
+	/* Immutable after startup. A fork shares the strings until exec. */
+	struct wasm_arg_strings *strings;
 } mm_context_t;
 
 #endif /* !__ASSEMBLER__ */

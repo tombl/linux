@@ -298,6 +298,14 @@ static ssize_t get_mm_cmdline(struct mm_struct *mm, char __user *buf,
 	env_end = mm->env_end;
 	spin_unlock(&mm->arg_lock);
 
+#ifdef CONFIG_WASM
+	if (mm != current->mm) {
+		/* proc_pid_cmdline_read advances the file position. */
+		loff_t offset = *ppos;
+
+		return wasm_read_args(mm, false, buf, count, &offset);
+	}
+#endif
 	if (arg_start >= arg_end)
 		return 0;
 
@@ -1010,6 +1018,13 @@ static ssize_t environ_read(struct file *file, char __user *buf,
 	env_end = mm->env_end;
 	spin_unlock(&mm->arg_lock);
 
+#ifdef CONFIG_WASM
+	if (mm != current->mm) {
+		ret = wasm_read_args(mm, true, buf, count, ppos);
+		mmput(mm);
+		goto free;
+	}
+#endif
 	while (count > 0) {
 		size_t this_len, max_len;
 		int retval;

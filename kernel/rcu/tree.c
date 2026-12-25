@@ -4373,6 +4373,15 @@ static void rcu_spawn_exp_par_gp_kworker(struct rcu_node *rnp)
 	if (rnp->exp_kworker)
 		return;
 
+	/*
+	 * sync_rcu_exp_select_cpus() handles the last leaf directly, in the
+	 * context driving the expedited grace period, and never queues work
+	 * for it, so its worker would only ever sleep. With up to
+	 * CONFIG_RCU_FANOUT_LEAF CPUs the root is the last leaf.
+	 */
+	if (rcu_is_last_leaf_node(rnp))
+		return;
+
 	kworker = kthread_create_worker(0, name, rnp_index);
 	if (IS_ERR_OR_NULL(kworker)) {
 		pr_err("Failed to create par gp kworker on %d/%d\n",

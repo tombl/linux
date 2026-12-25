@@ -1,18 +1,11 @@
 #include <linux/seq_file.h>
 
-static void percpu_print(void *arg)
-{
-	struct seq_file *m = arg;
-	seq_printf(m, "processor       : %d\n", smp_processor_id());
-	seq_printf(m, "\n");
-}
-
 static int c_show(struct seq_file *m, void *v)
 {
 	int cpu;
 
 	for_each_online_cpu(cpu)
-		smp_call_function_single(cpu, percpu_print, m, true);
+		seq_printf(m, "processor       : %d\n\n", cpu);
 
 	return 0;
 }

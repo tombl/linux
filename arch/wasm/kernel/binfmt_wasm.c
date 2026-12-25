@@ -105,6 +105,7 @@ static int consume_string(char **cursor, const char *end)
 static int copy_args(struct linux_binprm *bprm)
 {
 	const size_t argument_bytes = MAX_ARG_PAGES * PAGE_SIZE;
+	struct wasm_arg_strings *saved;
 	size_t strings_size;
 	size_t pointer_count;
 	size_t pointer_size;
@@ -202,6 +203,18 @@ static int copy_args(struct linux_binprm *bprm)
 		goto err;
 	}
 
+	/* Save just the strings while exec can still fail with ENOMEM. */
+	saved = kmalloc(struct_size(saved, data, exec->env_end - exec->arg_start),
+			GFP_KERNEL);
+	if (!saved) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	refcount_set(&saved->refs, 1);
+	saved->args = exec->arg_end - exec->arg_start;
+	saved->env = exec->env_end - exec->env_start;
+	memcpy(saved->data, strings, saved->args + saved->env);
+	bprm->mm->context.strings = saved;
 	bprm->mm->context.exec_args = exec;
 	return 0;
 
@@ -258,6 +271,22 @@ static void relocate_args(struct wasm_exec_args *exec,
 			       process_offset(exec, template->argv));
 	args->envp = (char **)(user_base +
 			       process_offset(exec, template->envp));
+}
+
+/*
+ * A foreign worker can spend arbitrarily long in userspace. Give procfs
+ * the original strings even then. Only readers in the same mm can see
+ * later changes (including setproctitle or scrubbing an argument).
+ */
+ssize_t wasm_read_args(struct mm_struct *mm, bool env, char __user *buf,
+		       size_t count, loff_t *pos)
+{
+	const struct wasm_arg_strings *s = mm->context.strings;
+
+	if (!s)
+		return 0;
+	return simple_read_from_buffer(buf, count, pos, s->data + (env ? s->args : 0),
+				       env ? s->env : s->args);
 }
 
 SYSCALL_DEFINE2(wasm_get_args, void __user *, buf, size_t, len)

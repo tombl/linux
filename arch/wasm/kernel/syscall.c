@@ -3,6 +3,7 @@
 #include <linux/syscalls.h>
 #include <asm/irq.h>
 #include <asm/remote_vm.h>
+#include <asm/spawn.h>
 #include <asm/wasm_imports.h>
 
 /* The generic no-argument stub has the wrong wasm indirect-call type. */
@@ -93,8 +94,10 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		 * A successful exec continues in its successor worker, which
 		 * completes this return to userspace in the new image.
 		 */
-		if (unlikely(current_thread_info()->exec_handoff))
+		if (unlikely(current_thread_info()->exec_handoff)) {
+			wasm_wait_for_spawns();
 			wasm_user_exec_handoff();
+		}
 
 		syscall_exit_to_user_mode(regs);
 		regs->user_mode = 1;

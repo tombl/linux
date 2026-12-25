@@ -23,11 +23,14 @@ struct wasm_remote_request {
 };
 
 /*
- * Keep each userspace WebAssembly.Memory owned by its process worker. Passing
- * Memory objects between workers exposes browser-specific wrapper refresh and
- * lifetime behavior, especially after memory growth. A foreign access instead
- * sends only a numeric request through shared kernel memory and asks the owner
- * worker to perform the copy against its local user-memory context.
+ * Keep each userspace WebAssembly.Memory owned by its process worker. A
+ * foreign access sends only a numeric request through shared kernel memory and
+ * asks the owner worker to perform the copy against its local user-memory
+ * context.
+ *
+ * Out of address space, WebKit and Chromium collect only the heap asking for a
+ * Memory, so dead ones held by the page can block new processes. If they ever
+ * collect every heap, the page could do the copies and this file could go.
  */
 
 /*

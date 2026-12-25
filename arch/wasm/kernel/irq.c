@@ -8,6 +8,7 @@
 #include <linux/irqchip.h>
 #include <linux/irqdomain.h>
 #include <linux/processor.h>
+#include <linux/sched.h>
 
 /*
  * Two-level pending bitmap. A wasm atomic wait can only watch a single
@@ -21,16 +22,28 @@ struct pending_irqs {
 
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
+/* irqs that found no idle cpu, for the first cpu that can take them */
+static struct pending_irqs irq_unclaimed;
 static DEFINE_PER_CPU(u64, timer_deadline_ns);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
+/* hwirqs that trigger_irq() moves off a busy target, see below */
+static DECLARE_BITMAP(irq_prefer_idle, NR_IRQS);
 
 /* set the pending bit, then the summary bit: consumers read in reverse */
 static void pend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
 {
 	atomic64_or(BIT_ULL(irq % 64), &pending->words[irq / 64]);
 	atomic64_or(BIT_ULL(irq / 64), &pending->summary);
+}
+
+/* false if a cpu has taken the irq already */
+static bool unpend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
+{
+	u64 bit = BIT_ULL(irq % 64);
+
+	return atomic64_fetch_andnot(bit, &pending->words[irq / 64]) & bit;
 }
 
 void wasm_set_timer_deadline(u64 deadline_ns)
@@ -62,6 +75,16 @@ void __cpuidle arch_cpu_idle(void)
 			return;
 		}
 		timeout_ns = deadline - now;
+	}
+
+	/*
+	 * trigger_irq() leaves an irq unclaimed, then looks for an idle cpu. This
+	 * cpu became idle, then looks for an irq, so one of them sees the other.
+	 */
+	smp_mb();
+	if (atomic64_read(&irq_unclaimed.summary)) {
+		raw_local_irq_enable();
+		return;
 	}
 
 	ret = __builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
@@ -144,9 +167,8 @@ unsigned long arch_local_save_flags(void)
 	return __this_cpu_read(irqflags);
 }
 
-static void run_irqs(void)
+static void run_pending(struct pending_irqs *p)
 {
-	struct pending_irqs *p = this_cpu_ptr(&irq_pending);
 	u64 summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
@@ -164,6 +186,13 @@ static void run_irqs(void)
 	}
 }
 
+static void run_irqs(void)
+{
+	run_pending(this_cpu_ptr(&irq_pending));
+	if (atomic64_read(&irq_unclaimed.summary))
+		run_pending(&irq_unclaimed);
+}
+
 __attribute__((export_name("trigger_irq_for_cpu"))) void
 trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 {
@@ -175,10 +204,50 @@ trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 					    /* at most, wake up: */ 1);
 }
 
+/*
+ * The kernel never preempts user code, so a cpu running it takes an irq only
+ * at its next kernel entry, which a compute-bound process can put off for
+ * seconds. An irq that any cpu can serve goes to an idle cpu instead of a busy
+ * target. With none idle, some may still be in the kernel, about to go idle or
+ * to run something else, so the irq is left to the first cpu that enables irqs
+ * or goes idle rather than to one that may be computing.
+ */
+void wasm_irq_prefer_idle_cpu(unsigned int irq)
+{
+	set_bit(irq, irq_prefer_idle);
+}
+
+/* An idle cpu, the target if it is one, or -1. */
+static int find_idle_cpu(unsigned int target)
+{
+	unsigned int cpu;
+
+	for_each_online_cpu_wrap(cpu, target) {
+		if (idle_cpu(cpu))
+			return cpu;
+	}
+	return -1;
+}
+
 __attribute__((export_name("trigger_irq"))) void
 trigger_irq(irq_hw_number_t irq)
 {
-	trigger_irq_for_cpu(READ_ONCE(irq_target[irq]), irq);
+	int cpu = READ_ONCE(irq_target[irq]);
+
+	if (IS_ENABLED(CONFIG_SMP) && test_bit(irq, irq_prefer_idle)) {
+		unsigned int target = cpu;
+
+		cpu = find_idle_cpu(target);
+		if (cpu < 0) {
+			pend_irq(&irq_unclaimed, irq);
+			/* pairs with arch_cpu_idle() */
+			smp_mb();
+			cpu = find_idle_cpu(target);
+			if (cpu < 0 || !unpend_irq(&irq_unclaimed, irq))
+				return;
+		}
+	}
+	trigger_irq_for_cpu(cpu, irq);
 }
 
 void arch_local_irq_restore(unsigned long flags)

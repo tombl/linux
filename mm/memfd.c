@@ -17,6 +17,7 @@
 #include <linux/hugetlb.h>
 #include <linux/shmem_fs.h>
 #include <linux/memfd.h>
+#include <linux/ramfs.h>
 #include <linux/pid_namespace.h>
 #include <uapi/linux/memfd.h>
 #include "internal.h"
@@ -220,6 +221,11 @@ static unsigned int *memfd_file_seals_ptr(struct file *file)
 {
 	if (shmem_file(file))
 		return &SHMEM_I(file_inode(file))->seals;
+
+#ifndef CONFIG_SHMEM
+	if (file->f_op == &ramfs_file_operations)
+		return ramfs_seals(file_inode(file));
+#endif
 
 #ifdef CONFIG_HUGETLBFS
 	if (is_file_hugepages(file))
