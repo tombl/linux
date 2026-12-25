@@ -65,9 +65,24 @@ static __always_inline int arch_spin_trylock(arch_spinlock_t *lock)
 
 static __always_inline void arch_spin_unlock(arch_spinlock_t *lock)
 {
-	__atomic_fetch_add(&lock->owner, 1, __ATOMIC_SEQ_CST);
-	wasm_lock_wake_all(&lock->owner);
+	u32 owner = __atomic_add_fetch(&lock->owner, 1, __ATOMIC_SEQ_CST);
+
+	/*
+	 * Waking costs far more than unlocking, even with nobody to wake. A
+	 * waiter takes its ticket before it reads the owner, and this reads the
+	 * tickets after moving the owner, so either this sees the waiter or the
+	 * waiter sees its turn.
+	 */
+	if (wasm_lock_load(&lock->next) != owner)
+		wasm_lock_wake_all(&lock->owner);
 }
+
+static __always_inline int arch_rwlock_is_contended(arch_rwlock_t *lock)
+{
+	return wasm_lock_load(&lock->writer_owner) !=
+	       wasm_lock_load(&lock->writer_next);
+}
+#define arch_rwlock_is_contended arch_rwlock_is_contended
 
 static __always_inline void arch_read_lock(arch_rwlock_t *lock)
 {
@@ -108,7 +123,9 @@ static __always_inline int arch_read_trylock(arch_rwlock_t *lock)
 
 static __always_inline void arch_read_unlock(arch_rwlock_t *lock)
 {
-	if (__atomic_fetch_sub(&lock->readers, 1, __ATOMIC_SEQ_CST) == 1)
+	/* Only a writer that has taken its ticket waits for the readers. */
+	if (__atomic_fetch_sub(&lock->readers, 1, __ATOMIC_SEQ_CST) == 1 &&
+	    arch_rwlock_is_contended(lock))
 		wasm_lock_wake_all(&lock->readers);
 }
 
@@ -151,13 +168,6 @@ static __always_inline void arch_write_unlock(arch_rwlock_t *lock)
 	__atomic_fetch_add(&lock->writer_owner, 1, __ATOMIC_SEQ_CST);
 	wasm_lock_wake_all(&lock->writer_owner);
 }
-
-static __always_inline int arch_rwlock_is_contended(arch_rwlock_t *lock)
-{
-	return wasm_lock_load(&lock->writer_owner) !=
-	       wasm_lock_load(&lock->writer_next);
-}
-#define arch_rwlock_is_contended arch_rwlock_is_contended
 
 /* Upgrade the lock acquisition to the ordering required by the scheduler. */
 #define smp_mb__after_spinlock()	smp_mb()
