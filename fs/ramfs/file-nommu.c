@@ -158,6 +158,26 @@ static int ramfs_nommu_open(struct inode *inode, struct file *file)
 	return generic_file_open(inode, file);
 }
 
+/* As in tmpfs, a hole is where no page is allocated. */
+static loff_t ramfs_nommu_llseek(struct file *file, loff_t offset, int whence)
+{
+	struct address_space *mapping = file->f_mapping;
+	struct inode *inode = mapping->host;
+
+	if (whence != SEEK_DATA && whence != SEEK_HOLE)
+		return generic_file_llseek(file, offset, whence);
+	if (offset < 0)
+		return -ENXIO;
+
+	inode_lock(inode);
+	offset = mapping_seek_hole_data(mapping, offset, i_size_read(inode),
+					whence);
+	if (offset >= 0)
+		offset = vfs_setpos(file, offset, inode->i_sb->s_maxbytes);
+	inode_unlock(inode);
+	return offset;
+}
+
 const struct file_operations ramfs_file_operations = {
 	.open			= ramfs_nommu_open,
 	.mmap_capabilities	= ramfs_mmap_capabilities,
@@ -168,7 +188,7 @@ const struct file_operations ramfs_file_operations = {
 	.fsync			= noop_fsync,
 	.splice_read		= ramfs_nommu_splice_read,
 	.splice_write		= iter_file_splice_write,
-	.llseek			= generic_file_llseek,
+	.llseek			= ramfs_nommu_llseek,
 	.fallocate		= ramfs_nommu_fallocate,
 };
 
