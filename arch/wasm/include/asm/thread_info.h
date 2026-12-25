@@ -48,6 +48,10 @@ struct thread_info {
 	bool borrowed_user_memory;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
+	/* The host's name for the worker that runs this task. */
+	u32 worker;
+	/* The kernel stack pointer in user mode, below which an interrupt runs. */
+	void *user_sp;
 };
 
 #ifndef current_thread_info
@@ -71,5 +75,19 @@ struct thread_info {
 	}
 
 #include <asm-generic/thread_info_tif.h>
+
+/*
+ * TIF_USER_MODE: the task runs user code, and its worker touches no kernel
+ * memory until it has cleared this bit.
+ * TIF_USER_BORROWED: an interrupt has taken the task from there. The worker
+ * that runs it does not have the task's user memory.
+ * TIF_USER_MOVED: that left the task on another cpu. See user_mode.c.
+ */
+#define TIF_USER_MODE		16
+#define _TIF_USER_MODE		BIT(TIF_USER_MODE)
+#define TIF_USER_BORROWED	17
+#define _TIF_USER_BORROWED	BIT(TIF_USER_BORROWED)
+#define TIF_USER_MOVED		18
+#define _TIF_USER_MOVED		BIT(TIF_USER_MOVED)
 
 #endif
