@@ -258,6 +258,9 @@ struct task_struct *__switch_to(struct task_struct *from,
 	struct task_struct *prev;
 	int cpu, other_cpu;
 
+	/* it may have grown since the last tick, and takes none while it sleeps */
+	wasm_account_user_memory();
+
 	cpu = atomic_xchg(&from_info->running_cpu, WASM_CPU_PARKED);
 	BUG_ON(current != from);
 	BUG_ON(cpu < 0 || cpu != get_current_cpu());

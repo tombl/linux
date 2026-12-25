@@ -35,17 +35,20 @@ static void set_user_pages(struct mm_struct *mm, long pages)
 /*
  * Counts the current task's user memory as resident. A program grows its
  * memory without entering the kernel, so this asks the host for the size: as
- * the program starts, on every tick it takes, and before it exits or asks for
- * its usage. The size covers pages that were never touched, which only the
- * host's operating system can tell apart. A memory never shrinks, so the
- * latest size is also the peak.
+ * the program starts, on every tick it takes, whenever it leaves the cpu, and
+ * before it exits or asks for its usage. The size covers pages that were never
+ * touched, which only the host's operating system can tell apart. A memory
+ * never shrinks, so the latest size is also the peak.
  */
 void wasm_account_user_memory(void)
 {
-	unsigned long pages = wasm_user_memory_size() * (SZ_64K / PAGE_SIZE);
+	unsigned long pages;
 
+	if (!current->mm)
+		return;
 	/* A worker without the task's memory has nothing to say about it. */
-	if (pages && current->mm)
+	pages = wasm_user_memory_size() * (SZ_64K / PAGE_SIZE);
+	if (pages)
 		set_user_pages(current->mm, pages);
 }
 
