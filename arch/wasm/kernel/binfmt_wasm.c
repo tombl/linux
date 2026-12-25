@@ -137,7 +137,6 @@ static int copy_args(struct linux_binprm *bprm)
 	exec->preserve_argv0 =
 		bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0;
 	exec->have_execfd = bprm->have_execfd;
-	exec->execfd = bprm->execfd;
 
 	args->argc = bprm->argc;
 	args->envc = bprm->envc;
@@ -438,9 +437,11 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	/*
 	 * begin_new_exec() settled the new credentials, and with them whether
-	 * this exec is secure: copy_args() ran too early to know.
+	 * this exec is secure, and opened AT_EXECFD's file: copy_args() ran too
+	 * early to know.
 	 */
 	current->mm->context.exec_args->secureexec = bprm->secureexec;
+	current->mm->context.exec_args->execfd = bprm->execfd;
 
 	set_binfmt(&wasm_format);
 
