@@ -867,6 +867,23 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	return ERR_PTR(ret);
 }
 
+/* Reads a chunk's headers, without compiling it. */
+int wasm_read_info(struct file *file, struct wasm_chunk_info *info)
+{
+	struct wasm_chunk_source source;
+	struct kstat stat;
+	int ret;
+
+	ret = stat_file(file, &stat);
+	if (ret)
+		return ret;
+	if (stat.size > WASM_CHUNK_MAX_SIZE)
+		return -EFBIG;
+	source = (struct wasm_chunk_source){ .file = file, .size = stat.size };
+	*info = (struct wasm_chunk_info){};
+	return check_chunk(&source, info);
+}
+
 /* Returns the chunk in source, like wasm_chunk_open(), but uncached. */
 struct wasm_chunk *
 wasm_chunk_open_uncached(const struct wasm_chunk_source *source)
