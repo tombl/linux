@@ -19,6 +19,8 @@ struct wasm_spawn_wait {
 	struct list_head node;
 };
 
+void wasm_wait_for_spawns(void);
+
 int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
 			   size_t name_len, enum wasm_user_memory user_memory);
 
