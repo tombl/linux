@@ -6,7 +6,9 @@
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
+#include <linux/ptrace.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sched/task.h>
 #include <linux/wait_bit.h>
@@ -174,25 +176,73 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 }
 
 /*
- * Runs the task's user image until its entry point returns or faults. An exec
+ * User code trapped. A trap abandons the user stack, so nothing can resume:
+ * whatever a debugger or the signal's disposition says, the process dies.
+ * SIGSEGV has no fault address, as the host reports none.
+ */
+static void __noreturn user_trap(struct pt_regs *regs)
+{
+	struct ksignal ksig;
+
+	local_irq_disable();
+	enter_from_user_mode(regs);
+	local_irq_enable();
+
+	force_fatal_sig(SIGSEGV);
+	get_signal(&ksig);
+
+	/*
+	 * It returns if a debugger suppressed the signal, or if another thread
+	 * installed a handler in between, which must not run.
+	 */
+	do_group_exit(SIGSEGV);
+}
+
+/*
+ * Kernel code trapped during a syscall. That need not be a kernel bug: user and
+ * kernel code share the engine's call stack, which the program may have used
+ * up. So this ends the process as a trap in its own code would, rather than
+ * only the thread, as an oops does. Locks the syscall held stay locked.
+ */
+static void __noreturn kernel_trap(struct pt_regs *regs)
+{
+	pr_crit("%s[%d]: trapped in the kernel, in syscall %ld (irqs %s, preempt_count %#x)\n",
+		current->comm, task_pid_nr(current), regs->syscall_nr,
+		irqs_disabled() ? "off" : "on", preempt_count());
+
+	/* As in make_task_dead(). While in_interrupt(), no irq would run. */
+	preempt_count_set(PREEMPT_ENABLED);
+	local_irq_enable();
+
+	do_group_exit(SIGSEGV);
+}
+
+/*
+ * Runs the task's user image until its entry point returns or traps. An exec
  * in place abandons the old image's frames, including the kernel frames of a
  * syscall whose signal handler called execve, so restart the new image on the
  * kernel stack as this frame found it.
  */
 static void __noreturn run_user(void)
 {
+	struct pt_regs *regs = current_pt_regs();
 	void *sp = get_stack_pointer();
 
-	while (wasm_user_call())
+	for (;;) {
+		/* A new task may trap before a syscall has ever set this. */
+		regs->user_mode = 1;
+		if (!wasm_user_call())
+			break;
 		set_stack_pointer(sp);
+	}
 
-	// if we're here, either the thread returned from its entrypoint without exiting,
-	// or its entrypoint threw an error (likely either an `unreachable` instruction being
-	// executed, or an out of range memory access.)
-
-	local_irq_enable();
-	/* A fatal fault ends the whole process, not only the faulting thread. */
-	do_group_exit(SIGSEGV);
+	/*
+	 * The image trapped, or its entry point returned without exiting, which
+	 * has nowhere to return to either.
+	 */
+	if (user_mode(regs))
+		user_trap(regs);
+	kernel_trap(regs);
 }
 
 struct task_struct *__switch_to(struct task_struct *from,
@@ -407,7 +457,6 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	wasm_service_remote_request(task);
 
 	syscall_exit_to_user_mode(regs);
-	regs->user_mode = 1;
 	run_user();
 }
 
