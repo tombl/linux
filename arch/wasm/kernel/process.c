@@ -3,6 +3,7 @@
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
+#include <asm/user_mode.h>
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
@@ -181,9 +182,18 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 static void __noreturn run_user(void)
 {
 	void *sp = get_stack_pointer();
+	bool restart;
 
-	while (wasm_user_call())
+	do {
+		current_thread_info()->user_sp = sp;
+		wasm_enter_user(current_thread_info());
+		restart = wasm_user_call();
+		wasm_enter_kernel(current_thread_info());
 		set_stack_pointer(sp);
+	} while (restart);
+
+	/* A handler that trapped left this behind. */
+	current_thread_info()->active_siginfo = NULL;
 
 	// if we're here, either the thread returned from its entrypoint without exiting,
 	// or its entrypoint threw an error (likely either an `unreachable` instruction being
@@ -317,6 +327,7 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 
 	prev = get_current_task_on(raw_smp_processor_id());
 	set_current_task(task);
+	info->worker = wasm_kernel_worker_id();
 	wasm_service_remote_request(task);
 
 	/* Only exit_thread() clears it, for a task that never gets a cpu. */
@@ -391,6 +402,7 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	BUG_ON(cpu < 0 || cpu >= nr_cpu_ids || cpu != info->cpu);
 	set_current_cpu(cpu);
 	set_current_task(task);
+	info->worker = wasm_kernel_worker_id();
 
 	info->exec_handoff = false;
 	/* A signal handler that called execve was abandoned with the old image. */
@@ -433,6 +445,11 @@ static irqreturn_t spawn_interrupt(int irq, void *dev_id)
 		if (!READ_ONCE(wait->status))
 			continue;
 		list_del_init(&wait->node);
+		if (wait->task) {
+			put_task_struct(wait->task);
+			kfree(wait);
+			continue;
+		}
 		complete(&wait->done);
 	}
 	spin_unlock_irqrestore(&spawn_waits_lock, flags);
@@ -457,21 +474,38 @@ static int __init spawn_wait_init(void)
 }
 core_initcall(spawn_wait_init);
 
+/* Before asking the host for something that it reports in @wait. */
+void wasm_start_wait(struct wasm_spawn_wait *wait)
+{
+	unsigned long flags;
+
+	wait->irq = spawn_irq;
+	init_completion(&wait->done);
+
+	spin_lock_irqsave(&spawn_waits_lock, flags);
+	list_add_tail(&wait->node, &spawn_waits);
+	spin_unlock_irqrestore(&spawn_waits_lock, flags);
+}
+
+/* The wait may leave scope once this returns. */
+void wasm_finish_wait(struct wasm_spawn_wait *wait)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&spawn_waits_lock, flags);
+	list_del(&wait->node);
+	spin_unlock_irqrestore(&spawn_waits_lock, flags);
+}
+
 int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
 			   size_t name_len, enum wasm_user_memory user_memory)
 {
 	struct wasm_spawn_wait wait = { .status = 0 };
-	unsigned long flags;
 	int ret;
 
 	if (WARN_ON_ONCE(spawn_irq < 0))
 		return -ENODEV;
-	wait.irq = spawn_irq;
-	init_completion(&wait.done);
-
-	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_add_tail(&wait.node, &spawn_waits);
-	spin_unlock_irqrestore(&spawn_waits_lock, flags);
+	wasm_start_wait(&wait);
 
 	ret = wasm_kernel_spawn_worker(fn, arg, name, name_len, user_memory,
 				       &wait);
@@ -484,10 +518,7 @@ int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
 		ret = READ_ONCE(wait.status);
 		ret = ret == 1 ? 0 : ret;
 	}
-
-	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_del(&wait.node);
-	spin_unlock_irqrestore(&spawn_waits_lock, flags);
+	wasm_finish_wait(&wait);
 
 	return ret;
 }
