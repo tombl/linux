@@ -21,6 +21,7 @@
 #include <linux/falloc.h>
 #include <linux/overflow.h>
 #include <linux/sched/signal.h>
+#include <linux/uio.h>
 
 #include <linux/uaccess.h>
 #include "internal.h"
@@ -35,6 +36,28 @@ static int ramfs_nommu_mmap_prepare(struct vm_area_desc *desc);
 static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 				  loff_t len);
 
+static ssize_t ramfs_nommu_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	unsigned int seals;
+	ssize_t ret;
+
+	inode_lock(inode);
+	ret = generic_write_checks(iocb, from);
+	if (ret > 0) {
+		seals = *ramfs_seals(inode);
+		if ((seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) ||
+		    ((seals & F_SEAL_GROW) &&
+		     iocb->ki_pos + iov_iter_count(from) > i_size_read(inode)))
+			ret = -EPERM;
+		else
+			ret = __generic_file_write_iter(iocb, from);
+	}
+	inode_unlock(inode);
+
+	return ret;
+}
+
 static unsigned ramfs_mmap_capabilities(struct file *file)
 {
 	return NOMMU_MAP_DIRECT | NOMMU_MAP_COPY | NOMMU_MAP_READ |
@@ -46,7 +69,7 @@ const struct file_operations ramfs_file_operations = {
 	.mmap_prepare		= ramfs_nommu_mmap_prepare,
 	.get_unmapped_area	= ramfs_nommu_get_unmapped_area,
 	.read_iter		= generic_file_read_iter,
-	.write_iter		= generic_file_write_iter,
+	.write_iter		= ramfs_nommu_write_iter,
 	.fsync			= noop_fsync,
 	.splice_read		= filemap_splice_read,
 	.splice_write		= iter_file_splice_write,
@@ -73,6 +96,10 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 	void *data;
 	int ret;
 	gfp_t gfp = mapping_gfp_mask(inode->i_mapping);
+
+	/* memfd_create() makes an empty file, which has no pages or order */
+	if (!newsize)
+		return 0;
 
 	/* make various checks */
 	order = get_order(newsize);
@@ -190,6 +217,10 @@ static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 
 	inode_lock(inode);
 	size = i_size_read(inode);
+	if (end > size && (*ramfs_seals(inode) & F_SEAL_GROW)) {
+		ret = -EPERM;
+		goto out;
+	}
 	if (end > size) {
 		ret = -EOPNOTSUPP;
 		if (mode & FALLOC_FL_KEEP_SIZE)
@@ -253,6 +284,7 @@ static int ramfs_nommu_setattr(struct mnt_idmap *idmap,
 {
 	struct inode *inode = d_inode(dentry);
 	unsigned int old_ia_valid = ia->ia_valid;
+	unsigned int seals = *ramfs_seals(inode);
 	int ret = 0;
 
 	/* POSIX UID/GID verification for setting inode attributes */
@@ -260,9 +292,17 @@ static int ramfs_nommu_setattr(struct mnt_idmap *idmap,
 	if (ret)
 		return ret;
 
+	if ((seals & F_SEAL_EXEC) && (ia->ia_valid & ATTR_MODE) &&
+	    ((inode->i_mode ^ ia->ia_mode) & 0111))
+		return -EPERM;
+
 	/* pick out size-changing events */
 	if (ia->ia_valid & ATTR_SIZE) {
 		loff_t size = inode->i_size;
+
+		if ((ia->ia_size < size && (seals & F_SEAL_SHRINK)) ||
+		    (ia->ia_size > size && (seals & F_SEAL_GROW)))
+			return -EPERM;
 
 		if (ia->ia_size != size) {
 			ret = ramfs_nommu_resize(inode, ia->ia_size, size);
