@@ -141,6 +141,11 @@ void wasm_import(virtio, setup)(u32 id, u32 config_irq, u8 *config,
  * and raises irq.
  */
 void wasm_import(virtio, reset)(u32 id, u32 *done, u32 irq);
+/*
+ * The driver has written to the config space. Once the device has acted on it,
+ * the host sets *done to 1 and raises irq.
+ */
+void wasm_import(virtio, config_written)(u32 id, u32 *done, u32 irq);
 
 void wasm_import(virtio, enable_vring)(u32 id, u32 index, u32 size,
 				       dma_addr_t desc, u32 irq);
