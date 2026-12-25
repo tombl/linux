@@ -40,6 +40,7 @@
 #include <linux/fs_parser.h>
 #include <linux/seq_file.h>
 #include <linux/xattr.h>
+#include <linux/fileattr.h>
 #include "internal.h"
 
 struct ramfs_mount_opts {
@@ -396,6 +397,55 @@ static int ramfs_rename2(const struct mnt_idmap *idmap,
 			     flags);
 }
 
+/*
+ * The file flags that chattr sets. Only those that the VFS acts on, because
+ * ->i_flags is the only place to keep them.
+ */
+#define RAMFS_FL	(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NOATIME_FL)
+
+int ramfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
+{
+	unsigned int i_flags = d_inode(dentry)->i_flags;
+	u32 flags = 0;
+
+	if (i_flags & S_IMMUTABLE)
+		flags |= FS_IMMUTABLE_FL;
+	if (i_flags & S_APPEND)
+		flags |= FS_APPEND_FL;
+	if (i_flags & S_NOATIME)
+		flags |= FS_NOATIME_FL;
+	fileattr_fill_flags(fa, flags);
+	return 0;
+}
+
+int ramfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+		       struct file_kattr *fa)
+{
+	struct inode *inode = d_inode(dentry);
+	unsigned int i_flags = 0;
+
+	if (fileattr_has_fsx(fa) || (fa->flags & ~RAMFS_FL))
+		return -EOPNOTSUPP;
+
+	if (fa->flags & FS_IMMUTABLE_FL)
+		i_flags |= S_IMMUTABLE;
+	if (fa->flags & FS_APPEND_FL)
+		i_flags |= S_APPEND;
+	if (fa->flags & FS_NOATIME_FL)
+		i_flags |= S_NOATIME;
+	inode_set_flags(inode, i_flags, S_IMMUTABLE | S_APPEND | S_NOATIME);
+	inode_set_ctime_current(inode);
+	return 0;
+}
+
+int ramfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
+		  struct kstat *stat, u32 request_mask,
+		  unsigned int query_flags)
+{
+	generic_fill_statx_attr(d_inode(path->dentry), stat);
+	return simple_getattr(idmap, path, stat, request_mask, query_flags);
+}
+
 static const struct inode_operations ramfs_dir_inode_operations = {
 	.create		= ramfs_create,
 	.lookup		= simple_lookup,
@@ -407,6 +457,9 @@ static const struct inode_operations ramfs_dir_inode_operations = {
 	.mknod		= ramfs_mknod,
 	.rename		= ramfs_rename2,
 	.tmpfile	= ramfs_tmpfile,
+	.getattr	= ramfs_getattr,
+	.fileattr_get	= ramfs_fileattr_get,
+	.fileattr_set	= ramfs_fileattr_set,
 	.listxattr	= ramfs_listxattr,
 };
 
