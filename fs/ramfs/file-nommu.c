@@ -42,12 +42,32 @@ static unsigned ramfs_mmap_capabilities(struct file *file)
 		NOMMU_MAP_WRITE | NOMMU_MAP_EXEC;
 }
 
+/* As in tmpfs, O_DIRECT is allowed and does nothing: there is no device. */
+static int ramfs_nommu_open(struct inode *inode, struct file *file)
+{
+	file->f_mode |= FMODE_CAN_ODIRECT;
+	return generic_file_open(inode, file);
+}
+
+static ssize_t ramfs_nommu_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	iocb->ki_flags &= ~IOCB_DIRECT;
+	return generic_file_read_iter(iocb, to);
+}
+
+static ssize_t ramfs_nommu_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	iocb->ki_flags &= ~IOCB_DIRECT;
+	return generic_file_write_iter(iocb, from);
+}
+
 const struct file_operations ramfs_file_operations = {
+	.open			= ramfs_nommu_open,
 	.mmap_capabilities	= ramfs_mmap_capabilities,
 	.mmap_prepare		= ramfs_nommu_mmap_prepare,
 	.get_unmapped_area	= ramfs_nommu_get_unmapped_area,
-	.read_iter		= generic_file_read_iter,
-	.write_iter		= generic_file_write_iter,
+	.read_iter		= ramfs_nommu_read_iter,
+	.write_iter		= ramfs_nommu_write_iter,
 	.fsync			= noop_fsync,
 	.splice_read		= filemap_splice_read,
 	.splice_write		= iter_file_splice_write,
