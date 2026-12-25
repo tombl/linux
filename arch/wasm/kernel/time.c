@@ -145,7 +145,8 @@ void __init time_init(void)
 	if (!timer_irq)
 		panic("unable to create IRQ mapping for timer\n");
 
-	if (request_irq(timer_irq, timer_interrupt, IRQF_TIMER, "timer", NULL))
+	if (request_irq(timer_irq, timer_interrupt, IRQF_TIMER | IRQF_PERCPU,
+			"timer", NULL))
 		panic("unable to request timer IRQ\n");
 
 	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "wasm/timer:online",
