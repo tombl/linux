@@ -129,25 +129,32 @@ void wasm_import(user, space_drop)(void);
  * name, and fails to instantiate if one it asks for is missing.
  */
 enum wasm_offer_kind {
-	/* The kernel function in a slot of the kernel's table. */
+	/* The kernel function in slot value of the kernel's table. */
 	WASM_OFFER_FUNCTION,
 	/* The space's own. */
 	WASM_OFFER_MEMORY,
 	WASM_OFFER_TABLE,
+	/* A global that holds value. */
+	WASM_OFFER_NUMBER,
 };
 
 struct wasm_offer {
 	const char *module, *name;
 	u32 kind;
-	u32 function;
+	u32 value;
 };
 
 /*
  * Instantiates a module in this worker's space, after growing the table to
- * hold table_size slots. Returns 0, -ENOEXEC or -ENOMEM.
+ * hold table_size slots. Returns 0, -ENOENT if this worker does not hold the
+ * module, -ENOEXEC or -ENOMEM.
  */
 int wasm_import(user, instantiate)(u32 handle, u32 table_size,
 				   const struct wasm_offer *offers, u32 nr);
+/* Empties slots. */
+void wasm_import(user, clear)(u32 slot, u32 slots);
+/* Lets go of a module that this worker's space holds. */
+void wasm_import(user, module_drop)(u32 handle);
 /*
  * Calls a slot. Returns true if unwind() ended the call, so that the kernel
  * enters the space an exec in place put there.
