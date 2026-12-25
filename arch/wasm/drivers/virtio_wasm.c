@@ -32,6 +32,8 @@ struct virtio_wasm_device {
 
 	/* set by the host once a reset has finished with guest memory */
 	u32 reset_done;
+	/* set by the host once the device has acted on a config space write */
+	u32 config_done;
 };
 
 /* per-virtqueue state, stored in vq->priv */
@@ -43,12 +45,35 @@ struct virtio_wasm_vq {
 	int last_cpu;
 };
 
+/*
+ * The host finishes a reset or a config space write asynchronously. It then
+ * sets the device's reset_done or config_done and raises done_irq, which every
+ * device shares, and the handler wakes the tasks waiting on done_wait to check
+ * their own word.
+ */
+static int done_irq;
+static DECLARE_WAIT_QUEUE_HEAD(done_wait);
+
+static irqreturn_t vw_done_interrupt(int irq, void *dev_id)
+{
+	wake_up(&done_wait);
+	return IRQ_HANDLED;
+}
+
 static void vw_get(struct virtio_device *vdev, unsigned offset, void *buf,
 		   unsigned len)
 {
 	struct virtio_wasm_device *vw_dev = to_virtio_wasm_device(vdev);
 	len = min_t(size_t, len, vw_dev->config_len - offset);
 	memcpy(buf, vw_dev->config + offset, len);
+}
+
+static void _config_written(void *arg)
+{
+	struct virtio_wasm_device *vw_dev = arg;
+
+	wasm_virtio_config_written(vw_dev->host_id, &vw_dev->config_done,
+				   done_irq);
 }
 
 static void vw_set(struct virtio_device *vdev, unsigned offset, const void *buf,
@@ -63,6 +88,14 @@ static void vw_set(struct virtio_device *vdev, unsigned offset, const void *buf,
 	}
 
 	memcpy(vw_dev->config + offset, buf, len);
+
+	/*
+	 * A device may answer a write by changing what the driver reads next,
+	 * as virtio-input does, so wait until it has acted on this one.
+	 */
+	WRITE_ONCE(vw_dev->config_done, 0);
+	wasm_kernel_run_on_main(_config_written, vw_dev);
+	wait_event(done_wait, smp_load_acquire(&vw_dev->config_done));
 }
 
 static void _notify(void *arg)
@@ -117,25 +150,11 @@ static void vw_set_status(struct virtio_device *vdev, u8 status)
 	}
 }
 
-/*
- * The host finishes a reset asynchronously. It then sets the device's
- * reset_done and raises reset_irq, which every device shares, and the handler
- * wakes the resets waiting on reset_wait to check their own word.
- */
-static int reset_irq;
-static DECLARE_WAIT_QUEUE_HEAD(reset_wait);
-
-static irqreturn_t vw_reset_interrupt(int irq, void *dev_id)
-{
-	wake_up(&reset_wait);
-	return IRQ_HANDLED;
-}
-
 static void _reset(void *arg)
 {
 	struct virtio_wasm_device *vw_dev = arg;
 
-	wasm_virtio_reset(vw_dev->host_id, &vw_dev->reset_done, reset_irq);
+	wasm_virtio_reset(vw_dev->host_id, &vw_dev->reset_done, done_irq);
 }
 
 static void vw_reset(struct virtio_device *vdev)
@@ -153,7 +172,7 @@ static void vw_reset(struct virtio_device *vdev)
 	 * the reset ahead of whatever the driver asks of the host next, such as
 	 * enabling a vring, even from another cpu.
 	 */
-	wait_event(reset_wait, smp_load_acquire(&vw_dev->reset_done));
+	wait_event(done_wait, smp_load_acquire(&vw_dev->reset_done));
 }
 
 /*
@@ -512,16 +531,16 @@ static int __init virtio_wasm_init(void)
 {
 	int rc;
 
-	reset_irq = wasm_alloc_irq();
-	if (reset_irq < 0)
-		return reset_irq;
+	done_irq = wasm_alloc_irq();
+	if (done_irq < 0)
+		return done_irq;
 
-	rc = request_irq(reset_irq, vw_reset_interrupt, 0, "virtio-wasm-reset",
+	rc = request_irq(done_irq, vw_done_interrupt, 0, "virtio-wasm-done",
 			 NULL);
 	if (rc)
 		goto free_irq_nr;
 	/* a cpu running user code may not take an irq for seconds */
-	wasm_irq_prefer_idle_cpu(reset_irq);
+	wasm_irq_prefer_idle_cpu(done_irq);
 
 	rc = platform_driver_register(&virtio_wasm_driver);
 	if (rc)
@@ -530,9 +549,9 @@ static int __init virtio_wasm_init(void)
 	return 0;
 
 free_irq:
-	free_irq(reset_irq, NULL);
+	free_irq(done_irq, NULL);
 free_irq_nr:
-	wasm_free_irq(reset_irq);
+	wasm_free_irq(done_irq);
 	return rc;
 }
 module_init(virtio_wasm_init);
@@ -540,8 +559,8 @@ module_init(virtio_wasm_init);
 static void __exit virtio_wasm_exit(void)
 {
 	platform_driver_unregister(&virtio_wasm_driver);
-	free_irq(reset_irq, NULL);
-	wasm_free_irq(reset_irq);
+	free_irq(done_irq, NULL);
+	wasm_free_irq(done_irq);
 }
 module_exit(virtio_wasm_exit);
 
