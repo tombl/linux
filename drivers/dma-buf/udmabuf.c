@@ -45,6 +45,7 @@ struct udmabuf {
 	pgoff_t *offsets;
 };
 
+#ifdef CONFIG_MMU
 static vm_fault_t udmabuf_vm_fault(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -106,6 +107,7 @@ static int mmap_udmabuf(struct dma_buf *buf, struct vm_area_struct *vma)
 	vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 	return 0;
 }
+#endif /* CONFIG_MMU */
 
 static int vmap_udmabuf(struct dma_buf *buf, struct iosys_map *map)
 {
@@ -281,7 +283,9 @@ static const struct dma_buf_ops udmabuf_ops = {
 	.map_dma_buf	   = map_udmabuf,
 	.unmap_dma_buf	   = unmap_udmabuf,
 	.release	   = release_udmabuf,
+#ifdef CONFIG_MMU
 	.mmap		   = mmap_udmabuf,
+#endif
 	.vmap		   = vmap_udmabuf,
 	.vunmap		   = vunmap_udmabuf,
 	.begin_cpu_access  = begin_cpu_udmabuf,
@@ -294,9 +298,6 @@ static const struct dma_buf_ops udmabuf_ops = {
 static int check_memfd_seals(struct file *memfd)
 {
 	int seals;
-
-	if (!shmem_file(memfd) && !is_file_hugepages(memfd))
-		return -EBADFD;
 
 	seals = memfd_fcntl(memfd, F_GET_SEALS, 0);
 	if (seals == -EINVAL)
