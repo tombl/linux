@@ -33,4 +33,9 @@ __SYSCALL(__NR_wasm_sem_post, sys_wasm_sem_post)
 #define __NR_wasm_sem_getvalue (__NR_arch_specific_syscall + 8)
 __SYSCALL(__NR_wasm_sem_getvalue, sys_wasm_sem_getvalue)
 
+#define __NR_tmap (__NR_arch_specific_syscall + 9)
+__SYSCALL(__NR_tmap, sys_tmap)
+#define __NR_tunmap (__NR_arch_specific_syscall + 10)
+__SYSCALL(__NR_tunmap, sys_tunmap)
+
 #endif

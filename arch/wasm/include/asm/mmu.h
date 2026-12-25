@@ -4,6 +4,7 @@
 
 #ifndef __ASSEMBLY__
 
+#include <asm/tmap.h>
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <linux/refcount.h>
@@ -59,8 +60,11 @@ typedef struct {
 
 	/* Immutable after startup. A fork shares the strings until exec. */
 	struct wasm_arg_strings *strings;
-	/* What every thread fills its function table with; NULL before exec. */
+
+	/* What fills the function table's first slots; NULL before exec. */
 	struct wasm_chunk *program;
+	/* What the process has mapped into the rest. */
+	struct wasm_table table;
 } mm_context_t;
 
 #endif /* !__ASSEMBLY__ */

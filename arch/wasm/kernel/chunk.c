@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Chunks: user code, each one whole wasm module. A program is a chunk.
+ * Chunks: user code, each one whole wasm module. A program is a chunk, and so
+ * is what tmap() maps.
  *
  * The kernel decides what a chunk may be and what it gets, and keeps track of
  * it. The host compiles it under a handle that the kernel gives it, and makes
  * instances of it where the kernel says, without looking at what it is.
  *
  * Each thread is an instance of its own, in a worker of its own, with its own
- * function table. All of them fill it with the same chunk, so a function
+ * function table. All of them fill it with the same chunks, so a function
  * pointer means the same in every thread of a process, and in its forks.
  *
- * The cache keeps compiled chunks under the identity of their file's contents,
+ * The cache keeps compiled programs under the identity of their file's contents,
  * so that running a program again skips reading, checking and compiling it.
  * The page holds the modules, as only it outlives every worker: whoever
  * compiles a chunk for the cache also hands it to the page, which says when it
@@ -35,11 +36,8 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/stat.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
-
-/* Engines stop at 10,000,000. */
-#define WASM_TABLE_SLOTS 10000000
-#define WASM_CHUNK_MAX_SIZE SZ_1G
 
 /* What the binary format calls types, and the ways to make them. */
 enum wasm_type {
@@ -136,6 +134,9 @@ static unsigned int entries;
 static unsigned long bytes;
 static int publish_irq = -1;
 
+/* Numbers that depend on where the chunk goes. */
+enum { MEMORY_BASE, TABLE_BASE };
+
 /*
  * What a chunk may import. The kernel offers all of it to every chunk, and the
  * host passes it on.
@@ -151,18 +152,32 @@ int wasm_copy_active_siginfo(siginfo_t __user *to);
 static const struct {
 	const char *module, *name;
 	enum wasm_offer_kind kind;
-	void *function;
+	union {
+		void *function;
+		u32 number;
+	};
 	/* A function's number of pointer parameters, and its result. */
 	u8 params, result;
 } imports[] = {
 	{ "env", "memory", WASM_OFFER_MEMORY },
 	{ "env", "__indirect_function_table", WASM_OFFER_TABLE },
-	{ "linux", "syscall", WASM_OFFER_FUNCTION, wasm_syscall, 7, PTR },
+	{ "env", "__memory_base", WASM_OFFER_NUMBER, { .number = MEMORY_BASE } },
+	{ "env", "__table_base", WASM_OFFER_NUMBER, { .number = TABLE_BASE } },
+	{ "linux", "syscall", WASM_OFFER_FUNCTION, { wasm_syscall }, 7, PTR },
 	{ "linux", "get_thread_area", WASM_OFFER_FUNCTION,
-	  wasm_get_thread_area, 0, PTR },
+	  { wasm_get_thread_area }, 0, PTR },
 	{ "linux", "copy_siginfo", WASM_OFFER_FUNCTION,
-	  wasm_copy_active_siginfo, 1, TYPE_I32 },
+	  { wasm_copy_active_siginfo }, 1, TYPE_I32 },
 };
+
+static ssize_t read_source(const struct wasm_chunk_source *source, void *buffer,
+			   size_t count, loff_t *pos)
+{
+	if (source->file)
+		return kernel_read(source->file, buffer, count, pos);
+	return memory_read_from_buffer(buffer, count, pos, source->memory,
+				       source->size);
+}
 
 /*
  * Reads the parts of a chunk that the kernel has to know: that instantiating
@@ -171,7 +186,7 @@ static const struct {
  * code itself is the engine's job.
  */
 struct reader {
-	struct file *file;
+	const struct wasm_chunk_source *source;
 	u32 pos, end;
 	/* A window of the chunk, at start. */
 	u8 *window;
@@ -198,7 +213,7 @@ static u8 read_byte(struct reader *r)
 		return 0;
 	if (r->pos < r->start || r->pos - r->start >= r->len) {
 		loff_t pos = r->pos;
-		ssize_t n = kernel_read(r->file, r->window, WINDOW_SIZE, &pos);
+		ssize_t n = read_source(r->source, r->window, WINDOW_SIZE, &pos);
 
 		if (n <= 0) {
 			r->err = n ?: -ENOEXEC;
@@ -356,7 +371,7 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 			 struct wasm_chunk_info *info)
 {
 	/* What wasm calls each kind of import. */
-	enum { FUNCTION, TABLE, MEMORY };
+	enum { FUNCTION, TABLE, MEMORY, GLOBAL };
 	char module[8], name[32];
 	u8 wide = sizeof(long) == 8 ? LIMITS_64 : 0;
 	u32 max;
@@ -386,6 +401,9 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 		info->table = true;
 		return kind == TABLE && read_byte(r) == TYPE_FUNCREF &&
 		       read_limits(r, &info->table_min, &max) == wide;
+	case WASM_OFFER_NUMBER:
+		/* Immutable, and as wide as a pointer. */
+		return kind == GLOBAL && read_byte(r) == PTR && !read_byte(r);
 	case WASM_OFFER_FUNCTION:
 		if (kind != FUNCTION)
 			return false;
@@ -396,11 +414,12 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 			    imports[i].result);
 }
 
-static int check_chunk(struct file *file, u32 file_size,
+static int check_chunk(const struct wasm_chunk_source *source,
 		       struct wasm_chunk_info *info)
 {
 	u8 *window __free(kfree) = kmalloc(WINDOW_SIZE, GFP_KERNEL);
-	struct reader r = { .file = file, .end = file_size, .window = window };
+	struct reader r = { .source = source, .end = source->size,
+			    .window = window };
 	u32 types = 0, types_end = 0;
 
 	if (!window)
@@ -409,7 +428,7 @@ static int check_chunk(struct file *file, u32 file_size,
 		if (read_byte(&r) != WASM_HEADER[i])
 			return r.err ?: -ENOEXEC;
 	}
-	while (r.pos < file_size) {
+	while (r.pos < source->size) {
 		u8 id = read_byte(&r);
 		u64 size = read_leb(&r);
 		u32 start = r.pos, end;
@@ -450,17 +469,19 @@ static int check_chunk(struct file *file, u32 file_size,
 		if (r.err)
 			return r.err;
 		r.pos = end;
-		r.end = file_size;
+		r.end = source->size;
 	}
 	return 0;
 }
 
-/* The most bytes of a file to copy at once on their way to the host. */
+/* The most bytes to copy at once on their way to the host. */
 #define COMPILE_BYTES SZ_256K
 
-static int compile(struct wasm_chunk *chunk, struct file *file, u32 size,
+static int compile(struct wasm_chunk *chunk,
+		   const struct wasm_chunk_source *source,
 		   struct wasm_publish *publish)
 {
+	u32 size = source->size;
 	void *buffer __free(kfree) = kmalloc(min_t(u32, size, COMPILE_BYTES),
 					     GFP_KERNEL);
 	loff_t pos = 0;
@@ -470,7 +491,7 @@ static int compile(struct wasm_chunk *chunk, struct file *file, u32 size,
 		return -ENOMEM;
 	while (!ret && pos < size) {
 		u32 offset = pos;
-		ssize_t n = kernel_read(file, buffer,
+		ssize_t n = read_source(source, buffer,
 					min_t(u32, size - offset, COMPILE_BYTES),
 					&pos);
 
@@ -685,6 +706,7 @@ wait:
 struct wasm_chunk *wasm_chunk_open(struct file *file)
 {
 	struct wasm_chunk *chunk, *found;
+	struct wasm_chunk_source source;
 	bool added = false;
 	struct kstat stat;
 	int ret;
@@ -716,9 +738,10 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 		}
 	}
 
+	source = (struct wasm_chunk_source){ .file = file, .size = stat.size };
 	chunk->handle = atomic_inc_return(&last_handle);
-	ret = check_chunk(file, stat.size, &chunk->info) ?:
-	      compile(chunk, file, stat.size, added ? &chunk->publish : NULL);
+	ret = check_chunk(&source, &chunk->info) ?:
+	      compile(chunk, &source, added ? &chunk->publish : NULL);
 	if (!ret)
 		return chunk;
 	if (added) {
@@ -731,6 +754,36 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	}
 	wasm_chunk_put(chunk);
 	return ERR_PTR(ret);
+}
+
+/* Returns the chunk in source, like wasm_chunk_open(), but uncached. */
+struct wasm_chunk *
+wasm_chunk_open_uncached(const struct wasm_chunk_source *source)
+{
+	struct wasm_chunk *chunk = kzalloc_obj(*chunk, GFP_KERNEL);
+	int ret;
+
+	if (!chunk)
+		return ERR_PTR(-ENOMEM);
+	refcount_set(&chunk->ref, 1);
+	chunk->handle = atomic_inc_return(&last_handle);
+	ret = check_chunk(source, &chunk->info) ?:
+	      wasm_chunk_compile(chunk, source);
+	if (ret) {
+		wasm_chunk_put(chunk);
+		return ERR_PTR(ret);
+	}
+	return chunk;
+}
+
+/*
+ * Has this worker hold the module of a chunk again that is not cached, until it
+ * compiles another.
+ */
+int wasm_chunk_compile(struct wasm_chunk *chunk,
+		       const struct wasm_chunk_source *source)
+{
+	return compile(chunk, source, NULL);
 }
 
 static int __init chunk_cache_init(void)
@@ -767,6 +820,34 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk)
 }
 
 /*
+ * Fills slots of this worker's table with a chunk. Returns -ENOENT if this
+ * worker does not hold its module.
+ */
+int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
+			   unsigned long data)
+{
+	const unsigned long numbers[] = {
+		[MEMORY_BASE] = data,
+		[TABLE_BASE] = slot,
+	};
+	struct wasm_offer offers[ARRAY_SIZE(imports)];
+
+	for (int i = 0; i < ARRAY_SIZE(imports); i++) {
+		offers[i] = (struct wasm_offer){
+			.module = imports[i].module,
+			.name = imports[i].name,
+			.kind = imports[i].kind,
+		};
+		if (imports[i].kind == WASM_OFFER_FUNCTION)
+			offers[i].value = (uintptr_t)imports[i].function;
+		else if (imports[i].kind == WASM_OFFER_NUMBER)
+			offers[i].value = numbers[imports[i].number];
+	}
+	return wasm_user_instantiate(chunk->handle, slot + slots, offers,
+				     ARRAY_SIZE(offers));
+}
+
+/*
  * Fills this worker's empty table with the program of current's mm. Exec and
  * clone make sure that the worker they start holds the module, so this fails
  * only for want of memory, or if the program puts functions past its table's
@@ -775,20 +856,6 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk)
 int wasm_load_program(void)
 {
 	struct wasm_chunk *chunk = current->mm->context.program;
-	struct wasm_offer offers[ARRAY_SIZE(imports)];
-	int ret;
 
-	for (int i = 0; i < ARRAY_SIZE(imports); i++)
-		offers[i] = (struct wasm_offer){
-			.module = imports[i].module,
-			.name = imports[i].name,
-			.kind = imports[i].kind,
-			.function = (uintptr_t)imports[i].function,
-		};
-	ret = wasm_user_instantiate(chunk->handle, chunk->info.table_min,
-				    offers, ARRAY_SIZE(offers));
-	if (ret)
-		pr_warn_ratelimited("%s (%d): cannot load the program: error %d\n",
-				    current->comm, task_pid_nr(current), ret);
-	return ret;
+	return wasm_chunk_instantiate(chunk, 0, chunk->info.table_min, 0);
 }
