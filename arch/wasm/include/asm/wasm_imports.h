@@ -157,6 +157,12 @@ void wasm_import(user, halt_signal_handler)(void);
 int wasm_import(user, read)(void *to, const void __user *from, unsigned long n);
 int wasm_import(user, write)(void __user *to, const void *from, unsigned long n);
 int wasm_import(user, write_zeroes)(void __user *to, unsigned long n);
+/*
+ * One access to an aligned value of 1, 2 or 4 bytes, extended with zeros in
+ * the kernel. They return 0 or -EFAULT.
+ */
+int wasm_import(user, put)(void __user *to, u32 value, u32 size);
+int wasm_import(user, get)(u32 *value, const void __user *from, u32 size);
 int wasm_import(user, futex_atomic_op)(int *oldval, u32 __user *uaddr,
 				       int op, int oparg);
 int wasm_import(user, futex_atomic_cmpxchg)(u32 *oldval, u32 __user *uaddr,
