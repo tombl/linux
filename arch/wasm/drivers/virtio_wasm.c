@@ -32,6 +32,8 @@ struct virtio_wasm_device {
 
 	/* set by the host once a reset has finished with guest memory */
 	u32 reset_done;
+	/* set by the host once it has acted on a config space write */
+	u32 config_done;
 };
 
 /* per-virtqueue state, stored in vq->priv */
@@ -51,6 +53,13 @@ static void vw_get(struct virtio_device *vdev, unsigned offset, void *buf,
 	memcpy(buf, vw_dev->config + offset, len);
 }
 
+static void _config_written(void *arg)
+{
+	struct virtio_wasm_device *vw_dev = arg;
+
+	wasm_virtio_config_written(vw_dev->host_id, &vw_dev->config_done);
+}
+
 static void vw_set(struct virtio_device *vdev, unsigned offset, const void *buf,
 		   unsigned len)
 {
@@ -63,6 +72,15 @@ static void vw_set(struct virtio_device *vdev, unsigned offset, const void *buf,
 	}
 
 	memcpy(vw_dev->config + offset, buf, len);
+
+	/*
+	 * A device may answer a write by changing what the driver reads next,
+	 * as virtio-input does, so wait until it has seen this one.
+	 */
+	WRITE_ONCE(vw_dev->config_done, 0);
+	wasm_kernel_run_on_main(_config_written, vw_dev);
+	while (!smp_load_acquire(&vw_dev->config_done))
+		usleep_range(50, 100);
 }
 
 static void _notify(void *arg)
