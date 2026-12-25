@@ -42,14 +42,19 @@ static void set_user_pages(struct mm_struct *mm, long pages)
  */
 void wasm_account_user_memory(void)
 {
+	struct mm_struct *mm = current->mm;
 	unsigned long pages;
 
-	if (!current->mm)
+	/*
+	 * During exec, the worker holds the old program's memory for a while
+	 * after the task got its new mm. A kernel thread has neither.
+	 */
+	if (!mm || READ_ONCE(current_thread_info()->context_mm) != mm)
 		return;
 	/* A worker without the task's memory has nothing to say about it. */
 	pages = wasm_user_memory_size() * (SZ_64K / PAGE_SIZE);
 	if (pages)
-		set_user_pages(current->mm, pages);
+		set_user_pages(mm, pages);
 }
 
 void wasm_destroy_context(struct mm_struct *mm)
