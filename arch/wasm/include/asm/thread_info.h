@@ -48,6 +48,11 @@ struct thread_info {
 	bool borrowed_user_memory;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
+	/*
+	 * Workers this task's worker spawned whose tasks have yet to run. See
+	 * wasm_wait_for_spawns().
+	 */
+	atomic_t spawns_pending;
 };
 
 #ifndef current_thread_info
@@ -68,6 +73,7 @@ struct thread_info {
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
 		.exec_preparing = false,             \
+		.spawns_pending = ATOMIC_INIT(0),    \
 	}
 
 #include <asm-generic/thread_info_tif.h>
