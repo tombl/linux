@@ -41,6 +41,9 @@ void *wasm_import(kernel, return_address)(int level);
 /* Unix time in nanoseconds, monotonically advancing during the host session. */
 unsigned long long wasm_import(kernel, get_now_nsec)(void);
 
+/* The host's wall clock, Date.now(), which keeps going while the host sleeps. */
+double wasm_import(kernel, get_wall_msec)(void);
+
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 
 enum wasm_user_memory {
