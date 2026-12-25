@@ -24,6 +24,7 @@ static void virtio_gpu_vram_free(struct drm_gem_object *obj)
 	}
 }
 
+#ifdef CONFIG_MMU
 static const struct vm_operations_struct virtio_gpu_vram_vm_ops = {
 	.open = drm_gem_vm_open,
 	.close = drm_gem_vm_close,
@@ -68,6 +69,7 @@ static int virtio_gpu_vram_mmap(struct drm_gem_object *obj,
 				 vm_size, vma->vm_page_prot);
 	return ret;
 }
+#endif /* CONFIG_MMU */
 
 struct sg_table *virtio_gpu_vram_map_dma_buf(struct virtio_gpu_object *bo,
 					     struct device *dev,
@@ -132,7 +134,9 @@ static const struct drm_gem_object_funcs virtio_gpu_vram_funcs = {
 	.open = virtio_gpu_gem_object_open,
 	.close = virtio_gpu_gem_object_close,
 	.free = virtio_gpu_vram_free,
+#ifdef CONFIG_MMU
 	.mmap = virtio_gpu_vram_mmap,
+#endif
 	.export = virtgpu_gem_prime_export,
 };
 
