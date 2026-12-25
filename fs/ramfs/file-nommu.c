@@ -147,6 +147,8 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 		SetPageDirty(page);
 		SetPageUptodate(page);
 
+		/* too late to fail: the whole range is allocated */
+		ramfs_charge_folio(inode, page_folio(page), true);
 		unlock_page(page);
 		put_page(page);
 	}
@@ -248,6 +250,13 @@ static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 					    mapping_gfp_mask(mapping));
 		if (IS_ERR(folio)) {
 			ret = PTR_ERR(folio);
+			break;
+		}
+		ret = ramfs_charge_folio(inode, folio, false);
+		if (ret) {
+			generic_error_remove_folio(mapping, folio);
+			folio_unlock(folio);
+			folio_put(folio);
 			break;
 		}
 		if (!folio_test_uptodate(folio)) {
