@@ -316,8 +316,8 @@ static int ramfs_nommu_resize(struct inode *inode, loff_t newsize, loff_t size)
  * The pages are allocated one at a time, not contiguously as when an empty
  * file is expanded for a shared mapping, so a file grown this way is not
  * guaranteed to be mappable shared. FALLOC_FL_KEEP_SIZE is supported only within the file's
- * size: pages beyond it would be in the way of that expansion. Punching
- * holes and the other modes are not supported.
+ * size: pages beyond it would be in the way of that expansion. The other modes,
+ * except punching holes, are not supported.
  */
 static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 				  loff_t len)
@@ -328,12 +328,23 @@ static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 	loff_t end, size;
 	int ret;
 
-	if (mode & ~FALLOC_FL_KEEP_SIZE)
+	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE))
 		return -EOPNOTSUPP;
 	if (check_add_overflow(offset, len, &end))
 		return -EFBIG;
 
 	inode_lock(inode);
+	if (mode & FALLOC_FL_PUNCH_HOLE) {
+		ret = -EPERM;
+		if (*ramfs_seals(inode) & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
+			goto out;
+		/* a shared mapping uses the file's pages themselves */
+		ret = mapping_mapped(mapping) ? -ETXTBSY : file_modified(file);
+		if (!ret)
+			truncate_pagecache_range(inode, offset, end - 1);
+		goto out;
+	}
+
 	size = i_size_read(inode);
 	if (end > size && (*ramfs_seals(inode) & F_SEAL_GROW)) {
 		ret = -EPERM;
