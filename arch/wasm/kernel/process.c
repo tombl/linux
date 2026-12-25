@@ -136,7 +136,8 @@ static void __noreturn run_user(void)
 	// executed, or an out of range memory access.)
 
 	local_irq_enable();
-	do_exit(SIGSEGV);
+	/* A fatal fault ends the whole process, not only the faulting thread. */
+	do_group_exit(SIGSEGV);
 }
 
 struct task_struct *__switch_to(struct task_struct *from,
