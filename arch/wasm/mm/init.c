@@ -1,4 +1,5 @@
 #include <asm/chunk.h>
+#include <asm/tmap.h>
 #include <linux/init.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
@@ -11,6 +12,8 @@
 
 int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
+	int ret;
+
 	/*
 	 * dup_mm() copied these from the parent, but a fork gets a distinct
 	 * WebAssembly.Memory and never inherits pending exec or request state.
@@ -20,6 +23,9 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->context.remote.request = NULL;
 	mm->context.remote.accepting = true;
 	mm->context.exec_args = NULL;
+	ret = wasm_table_init(mm);
+	if (ret)
+		return ret;
 	if (mm->context.strings)
 		refcount_inc(&mm->context.strings->refs);
 	atomic_long_set(&mm->context.user_pages, 0);
@@ -64,6 +70,7 @@ void wasm_account_user_memory(void)
 
 static void put_chunks(struct mm_struct *mm)
 {
+	wasm_table_destroy(mm);
 	if (mm->context.program)
 		wasm_chunk_put(mm->context.program);
 	mm->context.program = NULL;

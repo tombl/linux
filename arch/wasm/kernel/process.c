@@ -1,10 +1,10 @@
-#include <asm/chunk.h>
 #include <asm/delay.h>
 #include <asm/globals.h>
 #include <asm/irq.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
+#include <asm/tmap.h>
 #include <asm/wasm_imports.h>
 #include <linux/entry-common.h>
 #include <linux/interrupt.h>
@@ -173,6 +173,9 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
 	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
+	/* It gets the modules of its parent's worker, and an empty table. */
+	task_thread_info(dst)->table_fresh = true;
+	clear_tsk_thread_flag(dst, TIF_TABLE_SYNC);
 	return 0;
 }
 
@@ -465,7 +468,7 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	WRITE_ONCE(info->context_mm, task->mm);
 	wasm_service_remote_request(task);
 
-	if (wasm_load_program())
+	if (wasm_table_sync())
 		force_fatal_sig(SIGSEGV);
 	syscall_exit_to_user_mode(regs);
 	run_user();

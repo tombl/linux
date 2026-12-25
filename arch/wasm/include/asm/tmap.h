@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _ASM_WASM_TMAP_H
+#define _ASM_WASM_TMAP_H
+
+#include <linux/list.h>
+#include <linux/maple_tree.h>
+#include <linux/rwsem.h>
+#include <linux/types.h>
+
+struct mm_struct;
+
+/* What a process has mapped into its function table; see kernel/tmap.c. */
+struct wasm_table {
+	struct rw_semaphore lock;
+	/* The mappings, by slot. */
+	struct maple_tree tree;
+	/* The mappings, and the ranges emptied since, in order of seq. */
+	struct list_head log;
+	/* Those of the log that threads which are behind still need. */
+	struct list_head stale;
+	/* The last entry's seq. */
+	u32 seq;
+};
+
+int wasm_table_init(struct mm_struct *mm);
+void wasm_table_destroy(struct mm_struct *mm);
+int wasm_table_sync(void);
+
+#endif
