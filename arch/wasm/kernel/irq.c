@@ -1,3 +1,4 @@
+#include <asm/globals.h>
 #include <asm/smp.h>
 #include <asm/timex.h>
 #include <linux/cpu.h>
@@ -21,7 +22,14 @@ struct pending_irqs {
 
 static DEFINE_PER_CPU(unsigned long, irqflags);
 static DEFINE_PER_CPU(struct pending_irqs, irq_pending);
-static DEFINE_PER_CPU(u64, timer_deadline_ns);
+
+/*
+ * The clockevent deadline of each cpu, in host nanoseconds, or 0 when none is
+ * armed. TIMER_DUE is a hint that the deadline is due or close, see
+ * wasm_timer_check().
+ */
+#define TIMER_DUE	BIT_ULL(63)
+static DEFINE_PER_CPU(atomic64_t, timer_deadline_ns);
 
 /* delivery target per hwirq, maintained by wasm_irq_set_affinity */
 static u32 irq_target[NR_IRQS];
@@ -33,20 +41,49 @@ static void pend_irq(struct pending_irqs *pending, irq_hw_number_t irq)
 	atomic64_or(BIT_ULL(irq / 64), &pending->summary);
 }
 
+/*
+ * The timer thread marks a deadline TIMER_DUE this long before it expires, so
+ * that a busy cpu is already reading the clock on each kernel entry when the
+ * deadline passes, even if the thread wakes up late.
+ */
+#define TIMER_DUE_LEAD_NS	(500 * NSEC_PER_USEC)
+
+/* Bumped on every new deadline; the timer thread sleeps on it. */
+static atomic_t timer_seq;
+/* The earliest deadline the timer thread is sleeping for. */
+static atomic64_t timer_wake = ATOMIC64_INIT(U64_MAX);
+/* Until the timer thread runs, every deadline is marked TIMER_DUE. */
+static bool timer_thread_ready;
+
 void wasm_set_timer_deadline(u64 deadline_ns)
 {
-	__this_cpu_write(timer_deadline_ns, deadline_ns);
+	if (!deadline_ns) {
+		atomic64_set(this_cpu_ptr(&timer_deadline_ns), 0);
+		return;
+	}
+
+	atomic64_set(this_cpu_ptr(&timer_deadline_ns),
+		     deadline_ns |
+			     (smp_load_acquire(&timer_thread_ready) ? 0 : TIMER_DUE));
+
+	/*
+	 * The bump makes a timer thread that has not slept yet scan again; the
+	 * notify wakes one sleeping past the new deadline.
+	 */
+	atomic_inc(&timer_seq);
+	if (deadline_ns < atomic64_read(&timer_wake))
+		__builtin_wasm_memory_atomic_notify(&timer_seq.counter, 1);
 }
 
 u64 wasm_get_timer_deadline(void)
 {
-	return __this_cpu_read(timer_deadline_ns);
+	return atomic64_read(this_cpu_ptr(&timer_deadline_ns)) & ~TIMER_DUE;
 }
 
 void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
-	u64 deadline = __this_cpu_read(timer_deadline_ns);
+	u64 deadline = wasm_get_timer_deadline();
 	u64 now;
 	s64 timeout_ns;
 	int ret;
@@ -56,7 +93,7 @@ void __cpuidle arch_cpu_idle(void)
 	} else {
 		now = wasm_kernel_get_now_nsec();
 		if ((s64)(deadline - now) <= 0) {
-			__this_cpu_write(timer_deadline_ns, 0);
+			atomic64_set(this_cpu_ptr(&timer_deadline_ns), 0);
 			pend_irq(pending, TIMER_IRQ);
 			raw_local_irq_enable();
 			return;
@@ -68,11 +105,33 @@ void __cpuidle arch_cpu_idle(void)
 						  timeout_ns);
 
 	if (ret == 2 /* timeout reached */) {
-		__this_cpu_write(timer_deadline_ns, 0);
+		atomic64_set(this_cpu_ptr(&timer_deadline_ns), 0);
 		pend_irq(pending, TIMER_IRQ);
 	}
 
 	raw_local_irq_enable();
+}
+
+/*
+ * Raise TIMER_IRQ if this cpu's deadline has passed. Restoring the (enabled)
+ * irq state then runs hrtimer_interrupt, which expires the timer and, for
+ * example, makes a SIGALRM pending so that it is delivered on the way back to
+ * user space.
+ */
+void wasm_timer_poll(void)
+{
+	atomic64_t *timer = this_cpu_ptr(&timer_deadline_ns);
+	unsigned long flags;
+	u64 deadline;
+
+	local_irq_save(flags);
+	deadline = atomic64_read(timer) & ~TIMER_DUE;
+	if (deadline &&
+	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
+		atomic64_set(timer, 0);
+		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
+	}
+	local_irq_restore(flags);
 }
 
 /*
@@ -83,25 +142,72 @@ void __cpuidle arch_cpu_idle(void)
  * polling the deadline the hrtimer never fires while the task keeps running (or
  * spins in a tight syscall loop), so the signal is never delivered.
  *
- * Poll the deadline on every entry to the kernel from user mode. An expired
- * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
- * hrtimer_interrupt, which expires the timer and makes the signal pending so it
- * is delivered on the way back to user space. Cooperative-only: a task that
- * never re-enters the kernel still cannot be preempted.
+ * So every entry to the kernel from user mode polls the deadline. Reading the
+ * host clock is a large part of the cost of a cheap syscall, though, so only a
+ * deadline marked TIMER_DUE is polled: the timer thread marks each one shortly
+ * before it expires. Cooperative-only: a task that never re-enters the kernel
+ * still cannot be preempted.
  */
 void wasm_timer_check(void)
 {
-	unsigned long flags;
-	u64 deadline;
+	/* wasm has no asynchronous interrupts, so this task stays on this cpu */
+	if (atomic64_read(raw_cpu_ptr(&timer_deadline_ns)) & TIMER_DUE)
+		wasm_timer_poll();
+}
 
-	local_irq_save(flags);
-	deadline = __this_cpu_read(timer_deadline_ns);
-	if (deadline &&
-	    (s64)(wasm_kernel_get_now_nsec() - deadline) >= 0) {
-		__this_cpu_write(timer_deadline_ns, 0);
-		pend_irq(this_cpu_ptr(&irq_pending), TIMER_IRQ);
+static void noinline_for_stack timer_thread_loop(void)
+{
+	/* no cpu: a fresh instance would otherwise claim cpu 0 */
+	set_current_cpu(-2);
+	smp_store_release(&timer_thread_ready, true);
+
+	for (;;) {
+		int seq = atomic_read(&timer_seq);
+		u64 now = wasm_kernel_get_now_nsec();
+		u64 wake = U64_MAX;
+		s64 timeout_ns = -1;
+		int cpu;
+
+		for_each_possible_cpu(cpu) {
+			atomic64_t *timer = per_cpu_ptr(&timer_deadline_ns, cpu);
+			u64 deadline = atomic64_read(timer);
+
+			if (!deadline || deadline & TIMER_DUE)
+				continue;
+			if ((s64)(deadline - TIMER_DUE_LEAD_NS - now) <= 0)
+				/* fails if the cpu armed a new deadline meanwhile */
+				atomic64_cmpxchg(timer, deadline,
+						 deadline | TIMER_DUE);
+			else
+				wake = min(wake, deadline);
+		}
+
+		atomic64_set(&timer_wake, wake);
+		if (wake != U64_MAX)
+			timeout_ns = wake - TIMER_DUE_LEAD_NS - now;
+		__builtin_wasm_memory_atomic_wait32(&timer_seq.counter, seq,
+						    timeout_ns);
 	}
-	local_irq_restore(flags);
+}
+
+static u8 timer_thread_stack[1024] __aligned(16);
+
+/*
+ * The timer thread is a worker of its own that belongs to no cpu: it touches
+ * only the deadlines, so it needs no current task and only a small stack.
+ */
+static void timer_thread(void *unused)
+{
+	set_stack_pointer(timer_thread_stack + sizeof(timer_thread_stack));
+	timer_thread_loop();
+}
+
+void __init wasm_timer_thread_start(void)
+{
+	if (wasm_kernel_spawn_worker(timer_thread, NULL, "timer",
+				     sizeof("timer") - 1,
+				     WASM_USER_MEMORY_NONE, NULL))
+		pr_warn("no timer thread: busy cpus poll the clock on every syscall\n");
 }
 
 /*
