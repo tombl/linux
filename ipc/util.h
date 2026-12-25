@@ -50,7 +50,6 @@ extern int ipc_min_cycle;
 
 void sem_init(void);
 void msg_init(void);
-void shm_init(void);
 
 struct ipc_namespace;
 struct pid_namespace;
@@ -64,18 +63,24 @@ static inline void mq_clear_sbinfo(struct ipc_namespace *ns) { }
 #ifdef CONFIG_SYSVIPC
 void sem_init_ns(struct ipc_namespace *ns);
 int msg_init_ns(struct ipc_namespace *ns);
-void shm_init_ns(struct ipc_namespace *ns);
 
 void sem_exit_ns(struct ipc_namespace *ns);
 void msg_exit_ns(struct ipc_namespace *ns);
-void shm_exit_ns(struct ipc_namespace *ns);
 #else
 static inline void sem_init_ns(struct ipc_namespace *ns) { }
 static inline int msg_init_ns(struct ipc_namespace *ns) { return 0; }
-static inline void shm_init_ns(struct ipc_namespace *ns) { }
 
 static inline void sem_exit_ns(struct ipc_namespace *ns) { }
 static inline void msg_exit_ns(struct ipc_namespace *ns) { }
+#endif
+
+#ifdef CONFIG_SYSVIPC_SHM
+void shm_init(void);
+void shm_init_ns(struct ipc_namespace *ns);
+void shm_exit_ns(struct ipc_namespace *ns);
+#else
+static inline void shm_init(void) { }
+static inline void shm_init_ns(struct ipc_namespace *ns) { }
 static inline void shm_exit_ns(struct ipc_namespace *ns) { }
 #endif
 

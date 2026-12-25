@@ -17,6 +17,7 @@
 #include <linux/cred.h>
 #include "util.h"
 
+#ifdef CONFIG_SYSVIPC_SHM
 static int proc_ipc_dointvec_minmax_orphans(const struct ctl_table *table, int write,
 		void *buffer, size_t *lenp, loff_t *ppos)
 {
@@ -32,6 +33,7 @@ static int proc_ipc_dointvec_minmax_orphans(const struct ctl_table *table, int w
 		shm_destroy_orphaned(ns);
 	return err;
 }
+#endif
 
 static int proc_ipc_auto_msgmni(const struct ctl_table *table, int write,
 		void *buffer, size_t *lenp, loff_t *ppos)
@@ -74,6 +76,7 @@ int ipc_mni_shift = IPCMNI_SHIFT;
 int ipc_min_cycle = RADIX_TREE_MAP_SIZE;
 
 static const struct ctl_table ipc_sysctls[] = {
+#ifdef CONFIG_SYSVIPC_SHM
 	{
 		.procname	= "shmmax",
 		.data		= &init_ipc_ns.shm_ctlmax,
@@ -106,6 +109,7 @@ static const struct ctl_table ipc_sysctls[] = {
 		.extra1		= SYSCTL_ZERO,
 		.extra2		= SYSCTL_ONE,
 	},
+#endif
 	{
 		.procname	= "msgmax",
 		.data		= &init_ipc_ns.msg_ctlmax,
@@ -168,6 +172,7 @@ static const struct ctl_table ipc_sysctls[] = {
 		.extra1		= SYSCTL_ZERO,
 		.extra2		= SYSCTL_INT_MAX,
 	},
+#ifdef CONFIG_SYSVIPC_SHM
 	{
 		.procname	= "shm_next_id",
 		.data		= &init_ipc_ns.ids[IPC_SHM_IDS].next_id,
@@ -177,6 +182,7 @@ static const struct ctl_table ipc_sysctls[] = {
 		.extra1		= SYSCTL_ZERO,
 		.extra2		= SYSCTL_INT_MAX,
 	},
+#endif
 #endif
 };
 
