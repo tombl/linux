@@ -31,6 +31,7 @@
 #include <uapi/linux/mount.h>
 #include <linux/fs_context.h>
 #include <linux/shmem_fs.h>
+#include <linux/ramfs.h>
 #include <linux/mnt_idmapping.h>
 #include <linux/pidfs.h>
 #include <linux/nstree.h>
@@ -6263,6 +6264,8 @@ void __init mnt_init(void)
 	fs_kobj = kobject_create_and_add("fs", NULL);
 	if (!fs_kobj)
 		printk(KERN_WARNING "%s: kobj create error\n", __func__);
+	/* rootfs, and shmem without CONFIG_SHMEM, may be ramfs */
+	ramfs_init();
 	shmem_init();
 	init_rootfs();
 	init_mount_tree();
