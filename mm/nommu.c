@@ -313,9 +313,6 @@ void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_
 {
 	unsigned int i;
 
-	if (!count)
-		return NULL;
-
 	for (i = 1; i < count; i++)
 		if (page_to_pfn(pages[i]) != page_to_pfn(pages[0]) + i)
 			return NULL;
@@ -331,12 +328,14 @@ EXPORT_SYMBOL(vunmap);
 
 void *vm_map_ram(struct page **pages, unsigned int count, int node)
 {
-	return vmap(pages, count, VM_MAP, PAGE_KERNEL);
+	BUG();
+	return NULL;
 }
 EXPORT_SYMBOL(vm_map_ram);
 
 void vm_unmap_ram(const void *mem, unsigned int count)
 {
+	BUG();
 }
 EXPORT_SYMBOL(vm_unmap_ram);
 
