@@ -19,6 +19,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/falloc.h>
+#include <linux/filelock.h>
 #include <linux/overflow.h>
 #include <linux/sched/signal.h>
 #include <linux/uio.h>
@@ -170,6 +171,7 @@ const struct file_operations ramfs_file_operations = {
 	.splice_write		= iter_file_splice_write,
 	.llseek			= generic_file_llseek,
 	.fallocate		= ramfs_nommu_fallocate,
+	.setlease		= generic_setlease,
 };
 
 const struct inode_operations ramfs_file_inode_operations = {
