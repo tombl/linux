@@ -2,6 +2,7 @@
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
@@ -41,7 +42,7 @@ static void set_user_pages(struct mm_struct *mm, long pages)
  */
 void wasm_account_user_memory(void)
 {
-	u32 pages = wasm_user_memory_size();
+	unsigned long pages = wasm_user_memory_size() * (SZ_64K / PAGE_SIZE);
 
 	/* A worker without the task's memory has nothing to say about it. */
 	if (pages && current->mm)
