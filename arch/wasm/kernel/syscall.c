@@ -13,11 +13,6 @@ SYSCALL_DEFINE0(wasm_ni_syscall)
 }
 
 #define sys_ni_syscall sys_wasm_ni_syscall
-#define sys_rt_sigreturn sys_wasm_ni_syscall
-#define sys_brk sys_wasm_ni_syscall
-#define sys_munmap sys_wasm_ni_syscall
-#define sys_mremap sys_wasm_ni_syscall
-#define sys_mmap2 sys_wasm_ni_syscall
 #define sys_sigaltstack sys_wasm_sigaltstack
 #undef __SYSCALL
 #define __SYSCALL(nr, sym) asmlinkage long sym(const struct pt_regs *regs);
@@ -34,11 +29,6 @@ syscall_handler_t syscall_table[__NR_syscalls] = {
 };
 
 #undef sys_sigaltstack
-#undef sys_mmap2
-#undef sys_mremap
-#undef sys_munmap
-#undef sys_brk
-#undef sys_rt_sigreturn
 #undef sys_ni_syscall
 
 static noinline long wasm_do_syscall(long nr, unsigned long arg0,
