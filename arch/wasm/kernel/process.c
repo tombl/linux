@@ -173,9 +173,14 @@ struct task_struct *__switch_to(struct task_struct *from,
 
 	// pr_info("waiting cpu=%i task=%p in switch\n", cpu, from);
 
-	// this is set to true in do_task_dead:
-	if (wasm_get_thread_done())
+	/*
+	 * do_task_dead() sets this. The host may give this worker, with the same
+	 * instance, another task, which must not halt at its first switch.
+	 */
+	if (wasm_get_thread_done()) {
+		wasm_set_thread_done(false);
 		wasm_kernel_halt_worker();
+	}
 
 	/*
 	 * This task no longer owns a logical CPU. Service after publishing the
