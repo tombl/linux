@@ -27,6 +27,14 @@ ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 extern int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize);
 #endif
 
+#ifndef CONFIG_SHMEM
+/* memfds are ramfs files, which keep their seals in the unused i_private */
+static inline unsigned int *ramfs_seals(struct inode *inode)
+{
+	return (unsigned int *)&inode->i_private;
+}
+#endif
+
 extern const struct fs_parameter_spec ramfs_fs_parameters[];
 extern const struct file_operations ramfs_file_operations;
 extern const struct vm_operations_struct generic_file_vm_ops;
