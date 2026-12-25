@@ -837,6 +837,13 @@ long ksys_shmget(key_t key, size_t size, int shmflg)
 	};
 	struct ipc_params shm_params;
 
+	/*
+	 * shmat() would return the segment's address in the kernel, which is
+	 * other memory in the program.
+	 */
+	if (IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE))
+		return -ENOSYS;
+
 	ns = current->nsproxy->ipc_ns;
 
 	shm_params.key = key;
