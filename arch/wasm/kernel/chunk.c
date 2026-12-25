@@ -135,6 +135,9 @@ static int publish_irq = -1;
 
 /* Numbers that depend on where the chunk goes. */
 enum { MEMORY_BASE, TABLE_BASE };
+/* The globals and tags of a space. */
+enum { STACK_POINTER, TLS_BASE };
+enum { CPP_EXCEPTION, C_LONGJMP };
 
 /*
  * What a chunk may import. The kernel offers all of it to every chunk, and the
@@ -155,13 +158,23 @@ static const struct {
 		void *function;
 		u32 number;
 	};
-	/* A function's number of pointer parameters, and its result. */
+	/* How many pointers it takes, and a function's result. */
 	u8 params, result;
 } imports[] = {
 	{ "env", "memory", WASM_OFFER_MEMORY },
 	{ "env", "__indirect_function_table", WASM_OFFER_TABLE },
 	{ "env", "__memory_base", WASM_OFFER_NUMBER, { .number = MEMORY_BASE } },
 	{ "env", "__table_base", WASM_OFFER_NUMBER, { .number = TABLE_BASE } },
+	/*
+	 * What all code in a thread shares, as the toolchain has it: registers,
+	 * and what C++ and longjmp() throw. A chunk with its own uses that.
+	 */
+	{ "env", "__stack_pointer", WASM_OFFER_GLOBAL,
+	  { .number = STACK_POINTER } },
+	{ "env", "__tls_base", WASM_OFFER_GLOBAL, { .number = TLS_BASE } },
+	{ "env", "__cpp_exception", WASM_OFFER_TAG,
+	  { .number = CPP_EXCEPTION }, 1 },
+	{ "env", "__c_longjmp", WASM_OFFER_TAG, { .number = C_LONGJMP }, 1 },
 	{ "linux", "syscall", WASM_OFFER_FUNCTION, { wasm_syscall }, 7, PTR },
 	{ "linux", "get_thread_area", WASM_OFFER_FUNCTION,
 	  { wasm_get_thread_area }, 0, PTR },
@@ -187,6 +200,7 @@ struct reader {
 #define WINDOW_SIZE SZ_4K
 
 enum wasm_section {
+	SECTION_CUSTOM = 0,
 	SECTION_TYPE = 1,
 	SECTION_IMPORT = 2,
 	SECTION_TABLE = 4,
@@ -361,7 +375,7 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 			 struct wasm_chunk_info *info)
 {
 	/* What wasm calls each kind of import. */
-	enum { FUNCTION, TABLE, MEMORY, GLOBAL };
+	enum { FUNCTION, TABLE, MEMORY, GLOBAL, TAG };
 	char module[8], name[32];
 	u8 wide = sizeof(long) == 8 ? LIMITS_64 : 0;
 	u32 max;
@@ -394,6 +408,13 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 	case WASM_OFFER_NUMBER:
 		/* Immutable, and as wide as a pointer. */
 		return kind == GLOBAL && read_byte(r) == PTR && !read_byte(r);
+	case WASM_OFFER_GLOBAL:
+		/* Mutable, and as wide as a pointer. */
+		return kind == GLOBAL && read_byte(r) == PTR && read_byte(r) == 1;
+	case WASM_OFFER_TAG:
+		if (kind != TAG || read_byte(r))
+			return false;
+		break;
 	case WASM_OFFER_FUNCTION:
 		if (kind != FUNCTION)
 			return false;
@@ -461,6 +482,32 @@ static int check_chunk(struct file *file, u32 file_size,
 		r.end = file_size;
 	}
 	return 0;
+}
+
+/*
+ * Reads the path of the loader that a program asks for, like ELF's PT_INTERP,
+ * from the start of its file: a custom section that comes before all others.
+ */
+bool wasm_read_interp(void *start, u32 size, char *path, size_t path_size)
+{
+	struct reader r = { .pos = WASM_HEADER_SIZE, .end = size,
+			    .window = start, .len = size };
+	char name[sizeof("linux.interp")];
+	u64 length;
+
+	if (read_byte(&r) != SECTION_CUSTOM)
+		return false;
+	length = read_leb(&r);
+	if (r.err || length > r.end - r.pos)
+		return false;
+	r.end = r.pos + length;
+	read_name(&r, name, sizeof(name));
+	length = r.end - r.pos;
+	if (r.err || strcmp(name, "linux.interp") || length >= path_size)
+		return false;
+	memcpy(path, start + r.pos, length);
+	path[length] = 0;
+	return true;
 }
 
 /* The most bytes of a file to copy at once on their way to the host. */
@@ -786,6 +833,8 @@ int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			offers[i].value = (uintptr_t)imports[i].function;
 		else if (imports[i].kind == WASM_OFFER_NUMBER)
 			offers[i].value = numbers[imports[i].number];
+		else
+			offers[i].value = imports[i].number;
 	}
 	return wasm_user_instantiate(chunk->handle, slot + slots, offers,
 				     ARRAY_SIZE(offers));

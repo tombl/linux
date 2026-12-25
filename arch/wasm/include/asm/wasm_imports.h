@@ -136,6 +136,9 @@ enum wasm_offer_kind {
 	WASM_OFFER_TABLE,
 	/* A global that holds value. */
 	WASM_OFFER_NUMBER,
+	/* The space's own, by number: a mutable global, and an exception tag. */
+	WASM_OFFER_GLOBAL,
+	WASM_OFFER_TAG,
 };
 
 struct wasm_offer {

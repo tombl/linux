@@ -40,5 +40,6 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk);
 int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			   unsigned long data);
 int wasm_load_program(void);
+bool wasm_read_interp(void *start, u32 size, char *path, size_t path_size);
 
 #endif

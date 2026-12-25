@@ -7,6 +7,8 @@
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/cred.h>
+#include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/highmem.h>
 #include <linux/jiffies.h>
 #include <linux/mm.h>
@@ -371,8 +373,31 @@ static bool exec_in_place(void)
 	       atomic_read(&current->mm->mm_users) > 1;
 }
 
+/*
+ * A dynamic program names a loader, which runs in its place and gets it as an
+ * open file, AT_EXECFD. The loader maps it, with tmap(), and all it needs.
+ */
+static int load_interpreter(struct linux_binprm *bprm, const char *path)
+{
+	struct file *interpreter;
+
+	/* A loader has no loader, and there is one AT_EXECFD. */
+	if (bprm->executable || bprm->have_execfd)
+		return -ENOEXEC;
+	interpreter = open_exec(path);
+	if (IS_ERR(interpreter))
+		return PTR_ERR(interpreter);
+	bprm->interpreter = interpreter;
+	bprm->have_execfd = 1;
+	/* Its set-user-ID bits count, and not the loader's. */
+	bprm->execfd_creds = 1;
+	bprm->mm->context.dynamic = true;
+	return 0;
+}
+
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
+	char interpreter[BINPRM_BUF_SIZE];
 	struct thread_info *ti = current_thread_info();
 	const struct wasm_chunk_info *info;
 	struct wasm_chunk *chunk;
@@ -382,6 +407,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	if (memcmp(bprm->buf, WASM_HEADER, WASM_HEADER_SIZE))
 		return -ENOEXEC;
+
+	if (wasm_read_interp(bprm->buf, sizeof(bprm->buf), interpreter,
+			     sizeof(interpreter)))
+		return load_interpreter(bprm, interpreter);
 
 	chunk = wasm_chunk_open(bprm->file);
 	if (IS_ERR(chunk)) {
@@ -444,6 +473,17 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	current->mm->context.exec_args->execfd = bprm->execfd;
 
 	set_binfmt(&wasm_format);
+
+	/* The process runs the program, and not its loader. */
+	if (current->mm->context.dynamic) {
+		struct file *program = fget_raw(bprm->execfd);
+
+		/* It stays the loader if someone writes to the program. */
+		if (program) {
+			replace_mm_exe_file(current->mm, program);
+			fput(program);
+		}
+	}
 
 	finalize_exec(bprm);
 
