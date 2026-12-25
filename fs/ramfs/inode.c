@@ -77,17 +77,23 @@ int ramfs_charge_folio(struct inode *inode, struct folio *folio, bool force)
 		atomic_long_sub(nr, &fsi->used_pages);
 		return -ENOSPC;
 	}
-	folio->private = fsi;
+	folio_attach_private(folio, fsi);
 	return 0;
 }
 
 static void ramfs_free_folio(struct folio *folio)
 {
-	struct ramfs_fs_info *fsi = folio->private;
+	struct ramfs_fs_info *fsi = folio_detach_private(folio);
 
 	if (fsi)
 		atomic_long_sub(folio_nr_pages(folio), &fsi->used_pages);
-	folio->private = NULL;
+}
+
+/* A clean folio must drop its private data before it can leave the cache. */
+static bool ramfs_release_folio(struct folio *folio, gfp_t gfp)
+{
+	ramfs_free_folio(folio);
+	return true;
 }
 
 static int ramfs_read_folio(struct file *file, struct folio *folio)
@@ -127,6 +133,7 @@ static const struct address_space_operations ramfs_aops = {
 	.write_begin	= ramfs_write_begin,
 	.write_end	= ramfs_write_end,
 	.dirty_folio	= noop_dirty_folio,
+	.release_folio	= ramfs_release_folio,
 	.free_folio	= ramfs_free_folio,
 };
 
