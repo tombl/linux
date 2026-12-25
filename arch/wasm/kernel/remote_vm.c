@@ -73,7 +73,8 @@ void wasm_service_remote_request(struct task_struct *task)
 	/* The normal syscall-entry path is one unordered mailbox-state load. */
 	if (atomic_read(&slot->state) != WASM_REMOTE_PUBLISHED)
 		return;
-	if (READ_ONCE(ti->context_mm) != mm)
+	if (READ_ONCE(ti->context_mm) != mm ||
+	    test_ti_thread_flag(ti, TIF_USER_BORROWED))
 		return;
 	if (atomic_cmpxchg_acquire(&slot->state, WASM_REMOTE_PUBLISHED,
 				   WASM_REMOTE_CLAIMED) !=
@@ -230,7 +231,7 @@ int wasm_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		 * The requester retains this logical CPU while blocked. Do not
 		 * let a remote copy defer an hrtimer already armed on the CPU.
 		 */
-		timer_deadline = wasm_get_timer_deadline();
+		timer_deadline = wasm_get_timer_deadline(smp_processor_id());
 		if (timer_deadline) {
 			s64 timer_wait_ns = (s64)(timer_deadline - now);
 
@@ -243,9 +244,11 @@ int wasm_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		/*
 		 * This worker still owns a logical CPU while waiting. Poll its
 		 * clockevent between bounded waits so timers cannot remain
-		 * stalled for the duration of the remote access.
+		 * stalled for the duration of the remote access. The worker that
+		 * has the memory may need this cpu to get to its next syscall.
 		 */
 		wasm_timer_check();
+		cond_resched();
 	}
 
 	mutex_unlock(&slot->mutex);
