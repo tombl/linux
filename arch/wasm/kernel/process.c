@@ -232,10 +232,14 @@ static void __noreturn run_user(void)
 	for (;;) {
 		/* A new task may trap before a syscall has ever set this. */
 		regs->user_mode = 1;
+		wasm_account_user_memory();
 		if (!wasm_user_call())
 			break;
 		set_stack_pointer(sp);
 	}
+
+	/* it may have grown since the last tick */
+	wasm_account_user_memory();
 
 	/*
 	 * The image trapped, or its entry point returned without exiting, which
@@ -252,9 +256,10 @@ struct task_struct *__switch_to(struct task_struct *from,
 	struct thread_info *from_info = task_thread_info(from);
 	struct thread_info *to_info = task_thread_info(to);
 	struct task_struct *prev;
-	unsigned int waits = 0;
 	int cpu, other_cpu;
-	s64 wait_ms;
+
+	/* it may have grown since the last tick, and takes none while it sleeps */
+	wasm_account_user_memory();
 
 	cpu = atomic_xchg(&from_info->running_cpu, WASM_CPU_PARKED);
 	BUG_ON(current != from);
@@ -315,12 +320,10 @@ struct task_struct *__switch_to(struct task_struct *from,
 		}
 
 		BUG_ON(cpu != WASM_CPU_PARKED);
-		wait_ms = wasm_kernel_next_wait_ms(waits++);
 		__builtin_wasm_memory_atomic_wait32(
 			&from_info->running_cpu.counter,
 			/* block if the value is: */ WASM_CPU_PARKED,
-			/* timeout: */ wait_ms < 0 ? -1 :
-						     wait_ms * NSEC_PER_MSEC);
+			/* timeout: */ -1);
 	}
 
 	BUG_ON(cpu >= nr_cpu_ids || cpu != from_info->cpu);
@@ -343,9 +346,7 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 	void *fn_arg = args->fn_arg;
 	struct thread_info *info = task_thread_info(task);
 	struct task_struct *prev, *spawner;
-	unsigned int waits = 0;
 	int cpu, ret;
-	s64 wait_ms;
 
 	// early_printk("                       waiting cpu=%i task=%p in entry\n",
 	// 	     atomic_read(&info->running_cpu), task);
@@ -367,14 +368,11 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
 		}
 
 		BUG_ON(cpu != WASM_CPU_PARKED);
-		wait_ms = wasm_kernel_next_wait_ms(waits++);
 		ret = __builtin_wasm_memory_atomic_wait32(
 			&info->running_cpu.counter,
 			/* block if the value is: */ WASM_CPU_PARKED,
-			/* timeout: */ wait_ms < 0 ? NSEC_PER_SEC :
-						     wait_ms * NSEC_PER_MSEC);
-		if (ret == 2 && wait_ms < 0 &&
-		    atomic_read(&info->running_cpu) < 0)
+			/* timeout: 1s */ 1000 * 1000 * 1000);
+		if (ret == 2 && atomic_read(&info->running_cpu) < 0)
 			early_printk("task %p %s %d is waiting for cpu in entry\n",
 				     task, task->comm, task->pid);
 	}

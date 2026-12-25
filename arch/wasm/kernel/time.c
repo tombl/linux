@@ -7,7 +7,9 @@
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/timekeeping.h>
+#include <linux/workqueue.h>
 #include <asm/irq.h>
+#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <asm/param.h>
 #include <asm/timex.h>
@@ -61,7 +63,20 @@ static struct clocksource clocksource = {
 	.read = clock_read,
 	.flags = CLOCK_SOURCE_IS_CONTINUOUS,
 	.mask = CLOCKSOURCE_MASK(64),
+	/* it counts nanoseconds */
+	.mult = 1 << 23,
+	.shift = 23,
 };
+
+/*
+ * Without this the kernel counts ticks until late in boot. It takes few timer
+ * interrupts by then, so the wall clock would start behind by most of the
+ * time that boot took.
+ */
+struct clocksource *__init clocksource_default_clock(void)
+{
+	return &clocksource;
+}
 
 void read_persistent_clock64(struct timespec64 *ts)
 {
@@ -74,6 +89,7 @@ static irqreturn_t timer_interrupt(int irq, void *dev)
 {
 	struct clock_event_device *evt = this_cpu_ptr(&clockevent);
 
+	wasm_account_user_memory();
 	if (evt->event_handler)
 		evt->event_handler(evt);
 
@@ -122,7 +138,7 @@ void __init time_init(void)
 {
 	int ret;
 
-	if (clocksource_register_khz(&clocksource, 1000 * 1000))
+	if (__clocksource_register(&clocksource))
 		panic("unable to register clocksource\n");
 
 	timer_irq = irq_create_mapping(NULL, TIMER_IRQ);
@@ -137,3 +153,46 @@ void __init time_init(void)
 	if (ret < 0)
 		panic("unable to setup CPU hotplug state\n");
 }
+
+/*
+ * The clocksource is the host's performance.now(), which browsers stop while
+ * a Linux or macOS host sleeps. Move the wall clock past the sleep, as resume
+ * does elsewhere. Steps of the host's clock look the same, so small ones wait
+ * here until they add up, and backward ones are not followed.
+ */
+#define HOST_CLOCK_INTERVAL HZ
+#define HOST_CLOCK_STEP NSEC_PER_SEC
+
+static void follow_host_clock(struct work_struct *work);
+static DECLARE_DEFERRABLE_WORK(host_clock_work, follow_host_clock);
+
+/* How far the host's wall clock is ahead of the clocksource. */
+static s64 host_clock_offset(void)
+{
+	return (s64)wasm_kernel_get_wall_msec() * NSEC_PER_MSEC -
+	       (s64)wasm_kernel_get_now_nsec();
+}
+
+static s64 followed_offset;
+
+static void follow_host_clock(struct work_struct *work)
+{
+	s64 slept = host_clock_offset() - followed_offset;
+
+	if (slept >= HOST_CLOCK_STEP) {
+		struct timespec64 now =
+			ns_to_timespec64(ktime_get_real_ns() + slept);
+
+		followed_offset += slept;
+		do_settimeofday64(&now);
+	}
+	schedule_delayed_work(&host_clock_work, HOST_CLOCK_INTERVAL);
+}
+
+static int __init follow_host_clock_init(void)
+{
+	followed_offset = host_clock_offset();
+	schedule_delayed_work(&host_clock_work, HOST_CLOCK_INTERVAL);
+	return 0;
+}
+late_initcall(follow_host_clock_init);

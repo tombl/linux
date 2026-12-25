@@ -36,22 +36,11 @@ void wasm_import(kernel, terminate_machine)(
 void wasm_import(kernel, boot_console_write)(const char *msg, size_t len);
 void wasm_import(kernel, boot_console_close)(void);
 
-void *wasm_import(kernel, return_address)(int level);
-
 /* Unix time in nanoseconds, monotonically advancing during the host session. */
 unsigned long long wasm_import(kernel, get_now_nsec)(void);
 
-/*
- * How long a worker that is about to sleep may wait before it asks again, in
- * ms, or -1 for as long as it likes. waits counts the timed waits it has done
- * since it last had work.
- *
- * WebKit needs this. It collects garbage with threads that all workers share,
- * and a worker that sleeps in the middle of its own collection keeps them, so
- * that a collection which another worker or the page waits for never ends. The
- * host uses these calls to let the worker's collection finish.
- */
-int wasm_import(kernel, next_wait_ms)(unsigned int waits);
+/* The host's wall clock, Date.now(), which keeps going while the host sleeps. */
+double wasm_import(kernel, get_wall_msec)(void);
 
 void wasm_import(kernel, get_stacktrace)(char *buf, size_t size);
 
@@ -138,6 +127,8 @@ int wasm_import(user, write_zeroes)(void __user *to, unsigned long n);
  */
 int wasm_import(user, put)(void __user *to, u32 value, u32 size);
 int wasm_import(user, get)(u32 *value, const void __user *from, u32 size);
+/* The size of this worker's user memory in 64 KiB pages, or 0 if it has none. */
+u32 wasm_import(user, memory_size)(void);
 int wasm_import(user, futex_atomic_op)(int *oldval, u32 __user *uaddr,
 				       int op, int oparg);
 int wasm_import(user, futex_atomic_cmpxchg)(u32 *oldval, u32 __user *uaddr,
