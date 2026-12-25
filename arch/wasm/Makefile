@@ -20,7 +20,7 @@ arch/wasm/vmlinux.wat: vmlinux.o FORCE
 	$(call if_changed,wasm2wat)
 
 quiet_cmd_wasm_sections = GEN     $@
-      cmd_wasm_sections = $(PERL) arch/wasm/scripts/sections.pl <$< >$@
+      cmd_wasm_sections = $(PERL) $(srctree)/arch/wasm/scripts/sections.pl <$< >$@
 
 arch/wasm/sections.json: arch/wasm/vmlinux.wat arch/wasm/scripts/sections.pl FORCE
 	$(call if_changed,wasm_sections)
