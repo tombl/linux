@@ -7,6 +7,7 @@
 
 #include <linux/module.h>
 #include <linux/fs.h>
+#include <linux/iversion.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
 #include <linux/highmem.h>
@@ -446,6 +447,8 @@ static int ramfs_nommu_setattr(struct mnt_idmap *idmap,
 
 		if (ia->ia_size != size) {
 			ret = ramfs_nommu_resize(inode, ia->ia_size, size);
+			if (!ret)
+				inode_inc_iversion(inode);
 			if (ret < 0 || ia->ia_valid == ATTR_SIZE)
 				goto out;
 		} else {

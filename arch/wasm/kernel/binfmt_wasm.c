@@ -339,10 +339,11 @@ restore:
  * successor allocates the program's memory, so -ENOMEM reaches the caller. See
  * wasm_exec_entry().
  */
-static int spawn_exec_successor(struct linux_binprm *bprm, u32 minimum_pages,
-				u32 maximum_pages)
+static int spawn_exec_successor(struct linux_binprm *bprm, u32 handle,
+				u32 minimum_pages, u32 maximum_pages)
 {
 	struct wasm_spawn_wait wait = {
+		.handle = handle,
 		.minimum_pages = minimum_pages,
 		.maximum_pages = maximum_pages,
 	};
@@ -405,11 +406,15 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	if (ret)
 		goto err;
 
-	in_place = exec_in_place();
+	/* The page can give a successor a cached module that this worker lacks. */
+	in_place = exec_in_place() &&
+		   wasm_user_module_held(wasm_chunk_handle(chunk));
 	if (in_place)
-		ret = wasm_user_space_new(info->memory_min, maximum);
+		ret = wasm_user_space_new(wasm_chunk_handle(chunk),
+					  info->memory_min, maximum);
 	else
-		ret = spawn_exec_successor(bprm, info->memory_min, maximum);
+		ret = spawn_exec_successor(bprm, wasm_chunk_handle(chunk),
+					   info->memory_min, maximum);
 	if (ret)
 		goto err;
 

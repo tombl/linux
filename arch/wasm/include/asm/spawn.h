@@ -15,7 +15,8 @@
 struct wasm_spawn_wait {
 	s32 status;
 	u32 irq;
-	/* For WASM_USER_MEMORY_EXEC: the limits of the program's memory. */
+	/* For WASM_USER_MEMORY_EXEC: the program, and its memory's limits. */
+	u32 handle;
 	u32 minimum_pages;
 	u32 maximum_pages;
 	struct completion done;
