@@ -341,11 +341,13 @@ restore:
  * successor allocates the program's memory, so -ENOMEM reaches the caller. See
  * wasm_exec_entry().
  */
-static int spawn_exec_successor(struct linux_binprm *bprm, u32 handle,
-				u32 minimum_pages, u32 maximum_pages)
+static int spawn_exec_successor(struct linux_binprm *bprm, const u32 *handles,
+				u32 nr_handles, u32 minimum_pages,
+				u32 maximum_pages)
 {
 	struct wasm_spawn_wait wait = {
-		.handle = handle,
+		.handles = handles,
+		.nr_handles = nr_handles,
 		.minimum_pages = minimum_pages,
 		.maximum_pages = maximum_pages,
 	};
@@ -392,6 +394,7 @@ static int load_interpreter(struct linux_binprm *bprm, const char *path)
 	/* Its set-user-ID bits count, and not the loader's. */
 	bprm->execfd_creds = 1;
 	bprm->mm->context.dynamic = true;
+	bprm->mm->context.image = wasm_chunk_find(bprm->file);
 	return 0;
 }
 
@@ -400,6 +403,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	char interpreter[BINPRM_BUF_SIZE];
 	struct thread_info *ti = current_thread_info();
 	const struct wasm_chunk_info *info;
+	u32 handles[WASM_IMAGE_CHUNKS], nr = 1;
 	struct wasm_chunk *chunk;
 	bool in_place = false;
 	u32 maximum;
@@ -436,14 +440,18 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		goto err;
 
 	/* The page can give a successor a cached module that this worker lacks. */
-	in_place = exec_in_place() &&
-		   wasm_user_module_held(wasm_chunk_handle(chunk));
+	handles[0] = wasm_chunk_handle(chunk);
+	/* So the loader need not compile what it maps again. */
+	if (bprm->mm->context.image)
+		nr += wasm_chunk_needs(bprm->mm->context.image, handles + 1,
+				       WASM_IMAGE_CHUNKS - 1);
+	in_place = exec_in_place() && wasm_user_module_held(handles[0]);
 	if (in_place)
-		ret = wasm_user_space_new(wasm_chunk_handle(chunk),
-					  info->memory_min, maximum);
+		ret = wasm_user_space_new(handles, nr, info->memory_min,
+					  maximum);
 	else
-		ret = spawn_exec_successor(bprm, wasm_chunk_handle(chunk),
-					   info->memory_min, maximum);
+		ret = spawn_exec_successor(bprm, handles, nr, info->memory_min,
+					   maximum);
 	if (ret)
 		goto err;
 

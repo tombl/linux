@@ -92,9 +92,18 @@ static void free_mapping(struct wasm_mapping *m)
 }
 
 /* Undoes a mapping in this thread's table, also one that was half made. */
-static void undo(struct wasm_mapping *m)
+static void undo(struct wasm_table *table, struct wasm_mapping *m)
 {
+	struct wasm_mapping *other;
+
 	wasm_user_clear(m->slot, m->slots);
+	/* The same file may be mapped twice, by way of the cache. */
+	if (wasm_chunk_is_cached(m->chunk)) {
+		list_for_each_entry(other, &table->mapped, node) {
+			if (other->chunk == m->chunk)
+				return;
+		}
+	}
 	wasm_user_module_drop(wasm_chunk_handle(m->chunk));
 }
 
@@ -136,7 +145,7 @@ static int sync_locked(struct wasm_table *table)
 	list_for_each_entry_reverse(m, &table->unmapped, node) {
 		if (m->unmapped_seq <= ti->table_seq)
 			break;
-		undo(m);
+		undo(table, m);
 	}
 	/* Find the first that is new here, from the end. */
 	m = list_entry(&table->mapped, struct wasm_mapping, node);
@@ -348,7 +357,7 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 			continue;
 		}
 		if (m->owner) {
-			undo(m);
+			undo(table, m);
 			free_mapping(m);
 			continue;
 		}
@@ -356,7 +365,7 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 		free_copy(m);
 		m->unmapped_seq = ++table->seq;
 		list_add_tail(&m->node, &table->unmapped);
-		undo(m);
+		undo(table, m);
 	}
 	WRITE_ONCE(current_thread_info()->table_seq, table->seq);
 	return 0;
@@ -445,11 +454,44 @@ static int may_map(struct file *file)
 	return security_mmap_file(file, PROT_READ | PROT_EXEC, MAP_PRIVATE);
 }
 
-/* Compiles the chunk that args describe. */
+/*
+ * Maps a whole file by way of the cache, and notes that the program needs it.
+ * Returns NULL if this worker did not get the module, as it only gets one that
+ * is cached when it starts, or if the file is open for writing: the cache takes
+ * a file that cannot change until it has been read.
+ */
+static struct wasm_chunk *get_cached(struct file *file)
+{
+	mm_context_t *context = &current->mm->context;
+	struct wasm_chunk *chunk;
+	struct file *program;
+
+	if (deny_write_access(file))
+		return NULL;
+	chunk = wasm_chunk_open(file);
+	allow_write_access(file);
+	if (IS_ERR(chunk))
+		return chunk;
+	if (context->image) {
+		wasm_chunk_add_need(context->image, chunk);
+	} else {
+		program = get_mm_exe_file(current->mm);
+		if (program && file_inode(program) == file_inode(file))
+			context->image = wasm_chunk_get(chunk);
+		if (program)
+			fput(program);
+	}
+	if (wasm_user_module_held(wasm_chunk_handle(chunk)))
+		return chunk;
+	wasm_chunk_put(chunk);
+	return NULL;
+}
+
+/* Compiles the chunk that args describe, unless it is there already. */
 static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 {
 	struct file *file __free(fput) = NULL;
-	struct wasm_chunk *chunk;
+	struct wasm_chunk *chunk = NULL;
 	int ret;
 
 	if (args->length > WASM_CHUNK_MAX_SIZE)
@@ -468,10 +510,23 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 		ret = security_mmap_file(NULL, PROT_READ | PROT_EXEC,
 					 MAP_PRIVATE | MAP_ANONYMOUS);
 	}
-	ret = ret ?: copy_chunk(args, file, &m->copy);
 	if (ret)
 		return ret;
-	chunk = wasm_chunk_open_uncached(&m->copy);
+
+	/*
+	 * Other threads would need a copy; see wasm_mapping. The cache is not
+	 * for a thread's own chunks, as all that start later get it.
+	 */
+	if (file && !m->owner && !args->offset &&
+	    args->length == i_size_read(file_inode(file)) &&
+	    atomic_read(&current->mm->mm_users) == 1)
+		chunk = get_cached(file);
+	if (!chunk) {
+		ret = copy_chunk(args, file, &m->copy);
+		if (ret)
+			return ret;
+		chunk = wasm_chunk_open_uncached(&m->copy);
+	}
 	if (IS_ERR(chunk))
 		return PTR_ERR(chunk);
 	m->chunk = chunk;
@@ -485,7 +540,7 @@ static int map_locked(struct wasm_table *table, struct wasm_mapping *m)
 
 	if (ret) {
 		mtree_erase(&table->tree, m->slot);
-		undo(m);
+		undo(table, m);
 		return ret;
 	}
 	m->mapped_seq = ++table->seq;
@@ -508,7 +563,7 @@ static int map_own(struct wasm_table *table, struct wasm_mapping *m)
 		free_copy(m);
 		return 0;
 	}
-	undo(m);
+	undo(table, m);
 	down_write(&table->lock);
 	mtree_erase(&table->tree, m->slot);
 	list_del(&m->node);
