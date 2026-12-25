@@ -38,10 +38,13 @@ void wasm_set_timer_deadline(u64 deadline_ns)
 	__this_cpu_write(timer_deadline_ns, deadline_ns);
 }
 
-u64 wasm_get_timer_deadline(void)
+u64 wasm_get_timer_deadline(int cpu)
 {
-	return __this_cpu_read(timer_deadline_ns);
+	return READ_ONCE(*per_cpu_ptr(&timer_deadline_ns, cpu));
 }
+
+/* The boot cpu */
+atomic_t wasm_busy_cpus = ATOMIC_INIT(1);
 
 void __cpuidle arch_cpu_idle(void)
 {
@@ -64,8 +67,12 @@ void __cpuidle arch_cpu_idle(void)
 		timeout_ns = deadline - now;
 	}
 
+	atomic_dec(&wasm_busy_cpus);
 	ret = __builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
 						  timeout_ns);
+	/* The watchdog sleeps while there are none, see user_mode.c. */
+	if (atomic_inc_return(&wasm_busy_cpus) == 1)
+		__builtin_wasm_memory_atomic_notify(&wasm_busy_cpus.counter, 1);
 
 	if (ret == 2 /* timeout reached */) {
 		__this_cpu_write(timer_deadline_ns, 0);
@@ -86,8 +93,8 @@ void __cpuidle arch_cpu_idle(void)
  * Poll the deadline on every entry to the kernel from user mode. An expired
  * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
  * hrtimer_interrupt, which expires the timer and makes the signal pending so it
- * is delivered on the way back to user space. Cooperative-only: a task that
- * never re-enters the kernel still cannot be preempted.
+ * is delivered on the way back to user space. If the task does not enter the
+ * kernel for longer, another worker polls, see user_mode.c.
  */
 void wasm_timer_check(void)
 {
