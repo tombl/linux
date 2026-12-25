@@ -15,6 +15,7 @@ struct wasm_arg_strings {
 };
 
 struct mm_struct;
+struct vm_area_struct;
 ssize_t wasm_read_args(struct mm_struct *mm, bool env, char __user *buf,
 		       size_t count, loff_t *pos);
 
@@ -52,6 +53,9 @@ typedef struct {
 
 	/* The memory's size when last seen, counted in MM_ANONPAGES. */
 	atomic_long_t user_pages;
+
+	/* Describes that memory, see get_gate_vma(). */
+	struct vm_area_struct *gate_vma;
 
 	/* Owned by the new mm between exec and the userspace startup call. */
 	struct wasm_exec_args *exec_args;
