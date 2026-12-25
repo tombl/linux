@@ -15,10 +15,6 @@
 void __wasm_call_ctors(void);
 int __init setup_early_printk(char *buf);
 void __init smp_init_cpus(unsigned int ncpus);
-void __init init_sections(unsigned long node);
-
-char *__initramfs_start;
-unsigned long __initramfs_size;
 
 static void do_start_kernel(void *unused)
 {
@@ -57,18 +53,6 @@ static void *__init load_devicetree(size_t *size)
 	return devicetree;
 }
 
-/* The built-in initramfs, from the kernel image's .linux.initramfs section. */
-static void __init load_builtin_initramfs(void)
-{
-	size_t size = wasm_boot_get_initramfs(NULL, 0);
-
-	if (!size)
-		return;
-	__initramfs_start = memblock_alloc_or_panic(size, sizeof(u32));
-	BUG_ON(wasm_boot_get_initramfs(__initramfs_start, size) != size);
-	__initramfs_size = size;
-}
-
 /*
  * The host's initramfs, unpacked over the built-in one. The buffer comes from
  * memblock, so it is reserved memory that free_initrd_mem() returns to the
@@ -103,7 +87,6 @@ __attribute__((export_name("boot"))) void __init _start(void)
 {
 	void *devicetree;
 	size_t devicetree_size;
-	int node;
 
 	memblock_set_bottom_up(true);
 	set_current_cpu(0);
@@ -116,16 +99,10 @@ __attribute__((export_name("boot"))) void __init _start(void)
 	BUG_ON(!memblock_is_region_memory(__pa(devicetree), devicetree_size));
 	early_init_fdt_scan_reserved_mem();
 
-	load_builtin_initramfs();
 	load_initrd();
-
-	node = fdt_path_offset(devicetree, "/chosen/sections");
-	if (node < 0)
-		__builtin_trap();
 
 	setup_early_printk(NULL);
 	__wasm_call_ctors();
-	init_sections(node);
 
 	// ensure that any future work done on this thread won't interfere with the kernel
 	set_current_cpu(-2); // -1 is reserved for unscheduled tasks

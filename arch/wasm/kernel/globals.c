@@ -4,7 +4,6 @@
 #include <linux/cache.h>
 #include <linux/screen_info.h>
 
-unsigned long init_stack[THREAD_SIZE / sizeof(unsigned long)] = { 0 };
 struct task_struct *current_tasks[NR_CPUS] = { 0 };
 
 struct screen_info screen_info = {};

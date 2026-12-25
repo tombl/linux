@@ -13,7 +13,6 @@
  * 0 when the host has no such blob.
  */
 size_t wasm_import(boot, get_devicetree)(char *buf, size_t size);
-size_t wasm_import(boot, get_initramfs)(char *buf, size_t size);
 size_t wasm_import(boot, get_initrd)(char *buf, size_t size);
 
 void wasm_import(kernel, breakpoint)(void);

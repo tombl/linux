@@ -1,6 +1,16 @@
 #ifndef _WASM_THREAD_INFO_H
 #define _WASM_THREAD_INFO_H
 
+#include <vdso/page.h>
+
+/* THREAD_SIZE is the size of the task_struct + kernel stack
+ * This is asserted in setup, but the stack should be 1 page,
+ * and a task_struct should be *way* less than a page big. */
+#define THREAD_SIZE_ORDER 1
+#define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
+
+#ifndef __ASSEMBLER__
+
 #include <asm/page.h>
 #include <linux/types.h>
 
@@ -16,12 +26,6 @@ struct task_bootstrap_args;
 #define WASM_CPU_REMOTE_WAKE	(-2)
 /* The task's fork failed before it ever ran; its worker must leave. */
 #define WASM_CPU_CANCELLED	(-3)
-
-/* THREAD_SIZE is the size of the task_struct + kernel stack
- * This is asserted in setup, but the stack should be 1 page,
- * and a task_struct should be *way* less than a page big. */
-#define THREAD_SIZE_ORDER 1
-#define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
 
 struct thread_info {
 	unsigned long flags;
@@ -80,5 +84,7 @@ struct thread_info {
 	}
 
 #include <asm-generic/thread_info_tif.h>
+
+#endif /* __ASSEMBLER__ */
 
 #endif
