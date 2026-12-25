@@ -159,6 +159,26 @@ static int ramfs_nommu_open(struct inode *inode, struct file *file)
 	return generic_file_open(inode, file);
 }
 
+/* As in tmpfs, a hole is where no page is allocated. */
+static loff_t ramfs_nommu_llseek(struct file *file, loff_t offset, int whence)
+{
+	struct address_space *mapping = file->f_mapping;
+	struct inode *inode = mapping->host;
+
+	if (whence != SEEK_DATA && whence != SEEK_HOLE)
+		return generic_file_llseek(file, offset, whence);
+	if (offset < 0)
+		return -ENXIO;
+
+	inode_lock(inode);
+	offset = mapping_seek_hole_data(mapping, offset, i_size_read(inode),
+					whence);
+	if (offset >= 0)
+		offset = vfs_setpos(file, offset, inode->i_sb->s_maxbytes);
+	inode_unlock(inode);
+	return offset;
+}
+
 const struct file_operations ramfs_file_operations = {
 	.open			= ramfs_nommu_open,
 	.mmap_capabilities	= ramfs_mmap_capabilities,
@@ -169,7 +189,7 @@ const struct file_operations ramfs_file_operations = {
 	.fsync			= noop_fsync,
 	.splice_read		= ramfs_nommu_splice_read,
 	.splice_write		= iter_file_splice_write,
-	.llseek			= generic_file_llseek,
+	.llseek			= ramfs_nommu_llseek,
 	.fallocate		= ramfs_nommu_fallocate,
 	.setlease		= generic_setlease,
 };
@@ -298,8 +318,8 @@ static int ramfs_nommu_resize(struct inode *inode, loff_t newsize, loff_t size)
  * The pages are allocated one at a time, not contiguously as when an empty
  * file is expanded for a shared mapping, so a file grown this way is not
  * guaranteed to be mappable shared. FALLOC_FL_KEEP_SIZE is supported only within the file's
- * size: pages beyond it would be in the way of that expansion. Punching
- * holes and the other modes are not supported.
+ * size: pages beyond it would be in the way of that expansion. The other modes,
+ * except punching holes, are not supported.
  */
 static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 				  loff_t len)
@@ -310,12 +330,23 @@ static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 	loff_t end, size;
 	int ret;
 
-	if (mode & ~FALLOC_FL_KEEP_SIZE)
+	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE))
 		return -EOPNOTSUPP;
 	if (check_add_overflow(offset, len, &end))
 		return -EFBIG;
 
 	inode_lock(inode);
+	if (mode & FALLOC_FL_PUNCH_HOLE) {
+		ret = -EPERM;
+		if (*ramfs_seals(inode) & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
+			goto out;
+		/* a shared mapping uses the file's pages themselves */
+		ret = mapping_mapped(mapping) ? -ETXTBSY : file_modified(file);
+		if (!ret)
+			truncate_pagecache_range(inode, offset, end - 1);
+		goto out;
+	}
+
 	size = i_size_read(inode);
 	if (end > size && (*ramfs_seals(inode) & F_SEAL_GROW)) {
 		ret = -EPERM;
