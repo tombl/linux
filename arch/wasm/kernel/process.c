@@ -1,5 +1,6 @@
 #include <asm/delay.h>
 #include <asm/globals.h>
+#include <asm/irq.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <asm/sysmem.h>
@@ -474,6 +475,9 @@ void wasm_exec_entry(void *arg)
  * spawning task therefore sleeps on a completion and gives up its cpu, so the
  * tasks that would free a worker can run. The new worker stores its result
  * and raises spawn_irq; the handler completes every wait that has a result.
+ * spawn_irq goes to an idle cpu where there is one: its target could be
+ * running a long compute-bound process, and would hold every clone and exec
+ * in the machine until that process's next syscall.
  */
 static LIST_HEAD(spawn_waits);
 static DEFINE_SPINLOCK(spawn_waits_lock);
@@ -508,6 +512,7 @@ static int __init spawn_wait_init(void)
 		wasm_free_irq(irq);
 		return ret;
 	}
+	wasm_irq_prefer_idle_cpu(irq);
 	spawn_irq = irq;
 	return 0;
 }
