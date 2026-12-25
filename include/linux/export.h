@@ -38,12 +38,12 @@
 		__EXPORT_SYMBOL_REF(sym)	ASM_NL	\
 	.previous
 
-#if defined(__DISABLE_EXPORTS)
+#if defined(__DISABLE_EXPORTS) || defined(CONFIG_WASM)
 
 /*
  * Allow symbol exports to be disabled completely so that C code may
  * be reused in other execution contexts such as the UEFI stub or the
- * decompressor.
+ * decompressor. Wasm has no modules, and its assembler rejects these sections.
  */
 #define __EXPORT_SYMBOL(sym, license, ns)
 
