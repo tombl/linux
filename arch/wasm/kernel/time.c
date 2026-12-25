@@ -152,6 +152,8 @@ void __init time_init(void)
 				timer_starting_cpu, NULL);
 	if (ret < 0)
 		panic("unable to setup CPU hotplug state\n");
+
+	wasm_timer_thread_start();
 }
 
 /*
