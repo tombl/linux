@@ -10,6 +10,12 @@
 #include <linux/seq_file.h>
 #include <linux/sched/mm.h>
 
+#ifdef CONFIG_WASM
+#include <asm/remote_vm.h>
+#else
+static inline void wasm_account_user_memory(void) { }
+#endif
+
 #include "internal.h"
 
 /*
@@ -177,10 +183,28 @@ static int nommu_vma_show(struct seq_file *m, struct vm_area_struct *vma)
 }
 
 /*
+ * A wasm program's memory is outside the kernel's, and has no VMA. It is one
+ * readable and writable range from address 0, with the data, the stack and the
+ * heap. The code isn't in it, and has no address.
+ */
+static int wasm_memory_show(struct seq_file *m, struct mm_struct *mm)
+{
+	u64 size = (u64)get_mm_counter_sum(mm, MM_ANONPAGES) << PAGE_SHIFT;
+
+	if (size)
+		seq_printf(m, "%08lx-%08llx rw-p 00000000 00:00 0\n", 0UL, size);
+	return 0;
+}
+
+/*
  * display mapping lines for a particular process's /proc/pid/maps
  */
 static int show_map(struct seq_file *m, void *_p)
 {
+	struct proc_maps_private *priv = m->private;
+
+	if (_p == SEQ_START_TOKEN)
+		return wasm_memory_show(m, priv->lock_ctx.mm);
 	return nommu_vma_show(m, _p);
 }
 
@@ -228,6 +252,11 @@ static void *m_start(struct seq_file *m, loff_t *ppos)
 	}
 
 	vma_iter_init(&priv->iter, mm, last_addr);
+	if (IS_ENABLED(CONFIG_WASM) && !last_addr) {
+		/* what the program allocated since the last tick, too */
+		wasm_account_user_memory();
+		return SEQ_START_TOKEN;
+	}
 
 	return proc_get_vma(priv, ppos);
 }
