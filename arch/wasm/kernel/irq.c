@@ -147,7 +147,12 @@ unsigned long arch_local_save_flags(void)
 static void run_irqs(void)
 {
 	struct pending_irqs *p = this_cpu_ptr(&irq_pending);
-	u64 summary = atomic64_xchg(&p->summary, 0);
+	u64 summary;
+
+	/* Every irq enable comes here, and a read costs far less than an xchg. */
+	if (!atomic64_read(&p->summary))
+		return;
+	summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
 		int word = __ffs64(summary);
