@@ -38,12 +38,15 @@
 #include <linux/uaccess.h>
 #include <linux/fs_context.h>
 #include <linux/fs_parser.h>
+#include <linux/mm.h>
+#include <linux/statfs.h>
 #include <linux/seq_file.h>
 #include <linux/xattr.h>
 #include "internal.h"
 
 struct ramfs_mount_opts {
 	umode_t mode;
+	unsigned long max_pages;	/* 0 for no limit */
 };
 
 struct ramfs_fs_info {
@@ -51,9 +54,81 @@ struct ramfs_fs_info {
 #ifdef CONFIG_RAMFS_XATTR
 	struct simple_xattr_cache xa_cache;
 #endif
+	atomic_long_t used_pages;
 };
 
 #define RAMFS_DEFAULT_MODE	0755
+
+/*
+ * Without CONFIG_SHMEM tmpfs is ramfs, so provide tmpfs's size limit. Each folio
+ * is charged once, under its lock, and ->private then points to the filesystem
+ * for ramfs_free_folio(). Reading a hole may exceed the limit: a read has no way
+ * to report ENOSPC.
+ */
+int ramfs_charge_folio(struct inode *inode, struct folio *folio, bool force)
+{
+	struct ramfs_fs_info *fsi = inode->i_sb->s_fs_info;
+	unsigned long max = fsi->mount_opts.max_pages;
+	long nr = folio_nr_pages(folio);
+
+	if (folio->private)
+		return 0;
+	if (atomic_long_add_return(nr, &fsi->used_pages) > max && max && !force) {
+		atomic_long_sub(nr, &fsi->used_pages);
+		return -ENOSPC;
+	}
+	folio->private = fsi;
+	return 0;
+}
+
+static void ramfs_free_folio(struct folio *folio)
+{
+	struct ramfs_fs_info *fsi = folio->private;
+
+	if (fsi)
+		atomic_long_sub(folio_nr_pages(folio), &fsi->used_pages);
+	folio->private = NULL;
+}
+
+static int ramfs_read_folio(struct file *file, struct folio *folio)
+{
+	ramfs_charge_folio(folio->mapping->host, folio, true);
+	return ram_aops.read_folio(file, folio);
+}
+
+static int ramfs_write_begin(const struct kiocb *iocb,
+			     struct address_space *mapping, loff_t pos,
+			     unsigned int len, struct folio **foliop,
+			     void **fsdata)
+{
+	int ret = simple_write_begin(iocb, mapping, pos, len, foliop, fsdata);
+
+	if (ret)
+		return ret;
+	ret = ramfs_charge_folio(mapping->host, *foliop, false);
+	if (ret) {
+		generic_error_remove_folio(mapping, *foliop);
+		folio_unlock(*foliop);
+		folio_put(*foliop);
+	}
+	return ret;
+}
+
+static int ramfs_write_end(const struct kiocb *iocb,
+			   struct address_space *mapping, loff_t pos,
+			   unsigned int len, unsigned int copied,
+			   struct folio *folio, void *fsdata)
+{
+	return ram_aops.write_end(iocb, mapping, pos, len, copied, folio, fsdata);
+}
+
+static const struct address_space_operations ramfs_aops = {
+	.read_folio	= ramfs_read_folio,
+	.write_begin	= ramfs_write_begin,
+	.write_end	= ramfs_write_end,
+	.dirty_folio	= noop_dirty_folio,
+	.free_folio	= ramfs_free_folio,
+};
 
 static const struct super_operations ramfs_ops;
 static const struct inode_operations ramfs_dir_inode_operations;
@@ -228,7 +303,7 @@ struct inode *ramfs_get_inode(struct super_block *sb,
 	if (inode) {
 		inode->i_ino = get_next_ino();
 		inode_init_owner(&nop_mnt_idmap, inode, dir, mode);
-		inode->i_mapping->a_ops = &ram_aops;
+		inode->i_mapping->a_ops = &ramfs_aops;
 		mapping_set_gfp_mask(inode->i_mapping, GFP_HIGHUSER);
 		mapping_set_unevictable(inode->i_mapping);
 		simple_inode_init_ts(inode);
@@ -432,7 +507,25 @@ static int ramfs_show_options(struct seq_file *m, struct dentry *root)
 
 	if (fsi->mount_opts.mode != RAMFS_DEFAULT_MODE)
 		seq_printf(m, ",mode=%o", fsi->mount_opts.mode);
+	if (fsi->mount_opts.max_pages)
+		seq_printf(m, ",size=%luk",
+			   fsi->mount_opts.max_pages << (PAGE_SHIFT - 10));
 	return 0;
+}
+
+static int ramfs_statfs(struct dentry *dentry, struct kstatfs *buf)
+{
+	struct ramfs_fs_info *fsi = dentry->d_sb->s_fs_info;
+	unsigned long max = fsi->mount_opts.max_pages;
+	int ret = simple_statfs(dentry, buf);
+
+	if (!ret && max) {
+		unsigned long used = atomic_long_read(&fsi->used_pages);
+
+		buf->f_blocks = max;
+		buf->f_bavail = buf->f_bfree = max - min(used, max);
+	}
+	return ret;
 }
 
 static const struct super_operations ramfs_ops = {
@@ -441,17 +534,19 @@ static const struct super_operations ramfs_ops = {
 	.free_inode	= ramfs_free_inode,
 	.evict_inode	= ramfs_evict_inode,
 #endif
-	.statfs		= simple_statfs,
+	.statfs		= ramfs_statfs,
 	.drop_inode	= inode_just_drop,
 	.show_options	= ramfs_show_options,
 };
 
 enum ramfs_param {
 	Opt_mode,
+	Opt_size,
 };
 
 const struct fs_parameter_spec ramfs_fs_parameters[] = {
 	fsparam_u32oct("mode",	Opt_mode),
+	fsparam_string("size",	Opt_size),
 	{}
 };
 
@@ -459,6 +554,8 @@ static int ramfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 {
 	struct fs_parse_result result;
 	struct ramfs_fs_info *fsi = fc->s_fs_info;
+	unsigned long long size;
+	char *rest;
 	int opt;
 
 	opt = fs_parse(fc, ramfs_fs_parameters, param, &result);
@@ -480,6 +577,19 @@ static int ramfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	switch (opt) {
 	case Opt_mode:
 		fsi->mount_opts.mode = result.uint_32 & S_IALLUGO;
+		break;
+	case Opt_size:
+		/* as in tmpfs, where 0 means no limit too */
+		size = memparse(param->string, &rest);
+		if (*rest == '%') {
+			size <<= PAGE_SHIFT;
+			size *= totalram_pages();
+			do_div(size, 100);
+			rest++;
+		}
+		if (*rest)
+			return invalfc(fc, "Bad value for 'size'");
+		fsi->mount_opts.max_pages = DIV_ROUND_UP_ULL(size, PAGE_SIZE);
 		break;
 	}
 
@@ -535,6 +645,9 @@ int ramfs_init_fs_context(struct fs_context *fc)
 		return -ENOMEM;
 
 	fsi->mount_opts.mode = RAMFS_DEFAULT_MODE;
+	/* tmpfs's default, but not for the kernel's own mounts */
+	if (!strcmp(fc->fs_type->name, "tmpfs") && !(fc->sb_flags & SB_KERNMOUNT))
+		fsi->mount_opts.max_pages = totalram_pages() / 2;
 	fc->s_fs_info = fsi;
 	fc->ops = &ramfs_context_ops;
 	return 0;
