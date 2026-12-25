@@ -618,8 +618,10 @@ static vm_fault_t drm_gem_shmem_any_fault(struct vm_fault *vmf, unsigned int ord
 	struct folio *folio;
 	unsigned long pfn;
 
+#ifdef CONFIG_ARCH_SUPPORTS_PMD_PFNMAP
 	if (order && order != PMD_ORDER)
 		return VM_FAULT_FALLBACK;
+#endif
 
 	dma_resv_lock(obj->resv, NULL);
 
