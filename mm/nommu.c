@@ -305,29 +305,39 @@ void *vmalloc_32_user_noprof(unsigned long size)
 }
 EXPORT_SYMBOL(vmalloc_32_user_noprof);
 
+/*
+ * Without an MMU, pages can only be mapped where they already are, so this
+ * succeeds only for pages that are physically contiguous.
+ */
 void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
 {
-	BUG();
-	return NULL;
+	unsigned int i;
+
+	/* vfree() can't tell such a mapping from an allocation of its own */
+	if (flags & VM_MAP_PUT_PAGES)
+		return NULL;
+
+	for (i = 1; i < count; i++)
+		if (page_to_pfn(pages[i]) != page_to_pfn(pages[0]) + i)
+			return NULL;
+
+	return page_address(pages[0]);
 }
 EXPORT_SYMBOL(vmap);
 
 void vunmap(const void *addr)
 {
-	BUG();
 }
 EXPORT_SYMBOL(vunmap);
 
 void *vm_map_ram(struct page **pages, unsigned int count, int node)
 {
-	BUG();
-	return NULL;
+	return vmap(pages, count, VM_MAP, PAGE_KERNEL);
 }
 EXPORT_SYMBOL(vm_map_ram);
 
 void vm_unmap_ram(const void *mem, unsigned int count)
 {
-	BUG();
 }
 EXPORT_SYMBOL(vm_unmap_ram);
 
