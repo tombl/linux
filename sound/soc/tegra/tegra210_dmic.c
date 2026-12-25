@@ -7,7 +7,6 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/math64.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -494,7 +493,7 @@ static int tegra210_dmic_probe(struct platform_device *pdev)
 	void __iomem *regs;
 	int err;
 
-	dmic = devm_kzalloc(dev, sizeof(*dmic), GFP_KERNEL);
+	dmic = devm_kzalloc_obj(dev, *dmic);
 	if (!dmic)
 		return -ENOMEM;
 

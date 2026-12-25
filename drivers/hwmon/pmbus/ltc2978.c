@@ -136,9 +136,11 @@ struct ltc2978_data {
 
 #define FEAT_CLEAR_PEAKS	BIT(0)
 #define FEAT_NEEDS_POLLING	BIT(1)
+#define FEAT_IEEE754		BIT(2)
 
 #define has_clear_peaks(d)	((d)->features & FEAT_CLEAR_PEAKS)
 #define needs_polling(d)	((d)->features & FEAT_NEEDS_POLLING)
+#define has_ieee754(d)		((d)->features & FEAT_IEEE754)
 
 static int ltc_wait_ready(struct i2c_client *client)
 {
@@ -236,6 +238,30 @@ static inline int lin11_to_val(int data)
 	return (e < 0 ? m >> -e : m << e);
 }
 
+static inline int ieee754_sort_key(u16 h)
+{
+	int mag = h & 0x7fff;
+
+	return (h & 0x8000) ? -mag : mag;
+}
+
+static bool ltc_peak_gt(struct ltc2978_data *data, u16 a, u16 b)
+{
+	if (has_ieee754(data))
+		return ieee754_sort_key(a) > ieee754_sort_key(b);
+	return lin11_to_val(a) > lin11_to_val(b);
+}
+
+static u16 ltc_peak_max_init(struct ltc2978_data *data)
+{
+	return has_ieee754(data) ? 0xfc00 : 0x7c00;
+}
+
+static u16 ltc_peak_min_init(struct ltc2978_data *data)
+{
+	return has_ieee754(data) ? 0x7c00 : 0x7bff;
+}
+
 static int ltc_get_max(struct ltc2978_data *data, struct i2c_client *client,
 		       int page, int reg, u16 *pmax)
 {
@@ -243,7 +269,7 @@ static int ltc_get_max(struct ltc2978_data *data, struct i2c_client *client,
 
 	ret = ltc_read_word_data(client, page, 0xff, reg);
 	if (ret >= 0) {
-		if (lin11_to_val(ret) > lin11_to_val(*pmax))
+		if (ltc_peak_gt(data, ret, *pmax))
 			*pmax = ret;
 		ret = *pmax;
 	}
@@ -257,7 +283,7 @@ static int ltc_get_min(struct ltc2978_data *data, struct i2c_client *client,
 
 	ret = ltc_read_word_data(client, page, 0xff, reg);
 	if (ret >= 0) {
-		if (lin11_to_val(ret) < lin11_to_val(*pmin))
+		if (ltc_peak_gt(data, *pmin, ret))
 			*pmin = ret;
 		ret = *pmin;
 	}
@@ -494,22 +520,22 @@ static int ltc2978_write_word_data(struct i2c_client *client, int page,
 
 	switch (reg) {
 	case PMBUS_VIRT_RESET_IIN_HISTORY:
-		data->iin_max = 0x7c00;
-		data->iin_min = 0x7bff;
+		data->iin_max = ltc_peak_max_init(data);
+		data->iin_min = ltc_peak_min_init(data);
 		ret = ltc2978_clear_peaks(data, client, 0);
 		break;
 	case PMBUS_VIRT_RESET_PIN_HISTORY:
-		data->pin_max = 0x7c00;
-		data->pin_min = 0x7bff;
+		data->pin_max = ltc_peak_max_init(data);
+		data->pin_min = ltc_peak_min_init(data);
 		ret = ltc2978_clear_peaks(data, client, 0);
 		break;
 	case PMBUS_VIRT_RESET_IOUT_HISTORY:
-		data->iout_max[page] = 0x7c00;
-		data->iout_min[page] = 0xfbff;
+		data->iout_max[page] = ltc_peak_max_init(data);
+		data->iout_min[page] = has_ieee754(data) ? 0x7c00 : 0xfbff;
 		ret = ltc2978_clear_peaks(data, client, page);
 		break;
 	case PMBUS_VIRT_RESET_TEMP2_HISTORY:
-		data->temp2_max = 0x7c00;
+		data->temp2_max = ltc_peak_max_init(data);
 		ret = ltc2978_clear_peaks(data, client, page);
 		break;
 	case PMBUS_VIRT_RESET_VOUT_HISTORY:
@@ -518,13 +544,13 @@ static int ltc2978_write_word_data(struct i2c_client *client, int page,
 		ret = ltc2978_clear_peaks(data, client, page);
 		break;
 	case PMBUS_VIRT_RESET_VIN_HISTORY:
-		data->vin_min = 0x7bff;
-		data->vin_max = 0x7c00;
+		data->vin_min = ltc_peak_min_init(data);
+		data->vin_max = ltc_peak_max_init(data);
 		ret = ltc2978_clear_peaks(data, client, page);
 		break;
 	case PMBUS_VIRT_RESET_TEMP_HISTORY:
-		data->temp_min[page] = 0x7bff;
-		data->temp_max[page] = 0x7c00;
+		data->temp_min[page] = ltc_peak_min_init(data);
+		data->temp_max[page] = ltc_peak_max_init(data);
 		ret = ltc2978_clear_peaks(data, client, page);
 		break;
 	default:
@@ -538,36 +564,36 @@ static int ltc2978_write_word_data(struct i2c_client *client, int page,
 }
 
 static const struct i2c_device_id ltc2978_id[] = {
-	{"lt7170", lt7170},
-	{"lt7171", lt7171},
-	{"ltc2972", ltc2972},
-	{"ltc2974", ltc2974},
-	{"ltc2975", ltc2975},
-	{"ltc2977", ltc2977},
-	{"ltc2978", ltc2978},
-	{"ltc2979", ltc2979},
-	{"ltc2980", ltc2980},
-	{"ltc3880", ltc3880},
-	{"ltc3882", ltc3882},
-	{"ltc3883", ltc3883},
-	{"ltc3884", ltc3884},
-	{"ltc3886", ltc3886},
-	{"ltc3887", ltc3887},
-	{"ltc3889", ltc3889},
-	{"ltc7132", ltc7132},
-	{"ltc7841", ltc7841},
-	{"ltc7880", ltc7880},
-	{"ltm2987", ltm2987},
-	{"ltm4664", ltm4664},
-	{"ltm4673", ltm4673},
-	{"ltm4675", ltm4675},
-	{"ltm4676", ltm4676},
-	{"ltm4677", ltm4677},
-	{"ltm4678", ltm4678},
-	{"ltm4680", ltm4680},
-	{"ltm4686", ltm4686},
-	{"ltm4700", ltm4700},
-	{}
+	{ .name = "lt7170", .driver_data = lt7170 },
+	{ .name = "lt7171", .driver_data = lt7171 },
+	{ .name = "ltc2972", .driver_data = ltc2972 },
+	{ .name = "ltc2974", .driver_data = ltc2974 },
+	{ .name = "ltc2975", .driver_data = ltc2975 },
+	{ .name = "ltc2977", .driver_data = ltc2977 },
+	{ .name = "ltc2978", .driver_data = ltc2978 },
+	{ .name = "ltc2979", .driver_data = ltc2979 },
+	{ .name = "ltc2980", .driver_data = ltc2980 },
+	{ .name = "ltc3880", .driver_data = ltc3880 },
+	{ .name = "ltc3882", .driver_data = ltc3882 },
+	{ .name = "ltc3883", .driver_data = ltc3883 },
+	{ .name = "ltc3884", .driver_data = ltc3884 },
+	{ .name = "ltc3886", .driver_data = ltc3886 },
+	{ .name = "ltc3887", .driver_data = ltc3887 },
+	{ .name = "ltc3889", .driver_data = ltc3889 },
+	{ .name = "ltc7132", .driver_data = ltc7132 },
+	{ .name = "ltc7841", .driver_data = ltc7841 },
+	{ .name = "ltc7880", .driver_data = ltc7880 },
+	{ .name = "ltm2987", .driver_data = ltm2987 },
+	{ .name = "ltm4664", .driver_data = ltm4664 },
+	{ .name = "ltm4673", .driver_data = ltm4673 },
+	{ .name = "ltm4675", .driver_data = ltm4675 },
+	{ .name = "ltm4676", .driver_data = ltm4676 },
+	{ .name = "ltm4677", .driver_data = ltm4677 },
+	{ .name = "ltm4678", .driver_data = ltm4678 },
+	{ .name = "ltm4680", .driver_data = ltm4680 },
+	{ .name = "ltm4686", .driver_data = ltm4686 },
+	{ .name = "ltm4700", .driver_data = ltm4700 },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ltc2978_id);
 
@@ -611,17 +637,13 @@ static int ltc2978_get_id(struct i2c_client *client)
 		u8 buf[I2C_SMBUS_BLOCK_MAX];
 		int ret;
 
-		if (!i2c_check_functionality(client->adapter,
-					     I2C_FUNC_SMBUS_READ_BLOCK_DATA))
-			return -ENODEV;
-
-		ret = i2c_smbus_read_block_data(client, PMBUS_MFR_ID, buf);
+		ret = pmbus_read_smbus_i2c_block_data(client, PMBUS_MFR_ID, buf);
 		if (ret < 0)
 			return ret;
 		if (ret < 3 || (strncmp(buf, "LTC", 3) && strncmp(buf, "ADI", 3)))
 			return -ENODEV;
 
-		ret = i2c_smbus_read_block_data(client, PMBUS_MFR_MODEL, buf);
+		ret = pmbus_read_smbus_i2c_block_data(client, PMBUS_MFR_MODEL, buf);
 		if (ret < 0)
 			return ret;
 		for (id = &ltc2978_id[0]; strlen(id->name); id++) {
@@ -637,16 +659,17 @@ static int ltc2978_get_id(struct i2c_client *client)
 		u8 buf[I2C_SMBUS_BLOCK_MAX];
 		int ret;
 
-		ret = i2c_smbus_read_i2c_block_data(client, PMBUS_IC_DEVICE_ID,
-						    sizeof(buf), buf);
+		ret = pmbus_read_smbus_i2c_block_data(client, PMBUS_IC_DEVICE_ID,
+						      buf);
 		if (ret < 0)
 			return ret;
 
-		if (!strncmp(buf + 1, "LT7170", 6) ||
-		    !strncmp(buf + 1, "LT7170-1", 8))
+		if (ret < 6)
+			return -ENODEV;
+
+		if (!strncmp(buf, "LT7170", 6))
 			return lt7170;
-		if (!strncmp(buf + 1, "LT7171", 6) ||
-		    !strncmp(buf + 1, "LT7171-1", 8))
+		if (!strncmp(buf, "LT7171", 6))
 			return lt7171;
 
 		return -ENODEV;
@@ -723,8 +746,7 @@ static int ltc2978_probe(struct i2c_client *client)
 				     I2C_FUNC_SMBUS_READ_WORD_DATA))
 		return -ENODEV;
 
-	data = devm_kzalloc(&client->dev, sizeof(struct ltc2978_data),
-			    GFP_KERNEL);
+	data = devm_kzalloc_obj(&client->dev, struct ltc2978_data);
 	if (!data)
 		return -ENOMEM;
 
@@ -765,7 +787,19 @@ static int ltc2978_probe(struct i2c_client *client)
 	switch (data->id) {
 	case lt7170:
 	case lt7171:
-		data->features |= FEAT_CLEAR_PEAKS | FEAT_NEEDS_POLLING;
+		data->features |= FEAT_CLEAR_PEAKS | FEAT_NEEDS_POLLING |
+				  FEAT_IEEE754;
+		data->vin_max = ltc_peak_max_init(data);
+		for (i = 0; i < ARRAY_SIZE(data->iout_max); i++)
+			data->iout_max[i] = ltc_peak_max_init(data);
+		for (i = 0; i < ARRAY_SIZE(data->temp_max); i++)
+			data->temp_max[i] = ltc_peak_max_init(data);
+		data->temp2_max = ltc_peak_max_init(data);
+		data->vin_min = ltc_peak_min_init(data);
+		for (i = 0; i < ARRAY_SIZE(data->iout_min); i++)
+			data->iout_min[i] = 0x7c00;
+		for (i = 0; i < ARRAY_SIZE(data->temp_min); i++)
+			data->temp_min[i] = ltc_peak_min_init(data);
 		info->read_word_data = ltc3883_read_word_data;
 		info->pages = LTC3883_NUM_PAGES;
 		info->format[PSC_VOLTAGE_IN] = ieee754;

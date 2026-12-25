@@ -237,7 +237,7 @@ static int i2c_slave_testunit_probe(struct i2c_client *client)
 {
 	struct testunit_data *tu;
 
-	tu = devm_kzalloc(&client->dev, sizeof(struct testunit_data), GFP_KERNEL);
+	tu = devm_kzalloc_obj(&client->dev, struct testunit_data);
 	if (!tu)
 		return -ENOMEM;
 
@@ -270,7 +270,7 @@ static void i2c_slave_testunit_remove(struct i2c_client *client)
 }
 
 static const struct i2c_device_id i2c_slave_testunit_id[] = {
-	{ "slave-testunit" },
+	{ .name = "slave-testunit" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, i2c_slave_testunit_id);

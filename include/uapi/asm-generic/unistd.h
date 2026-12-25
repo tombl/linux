@@ -387,8 +387,6 @@ __SC_COMP(__NR_rt_sigqueueinfo, sys_rt_sigqueueinfo, \
 #define __NR_rt_sigreturn 139
 __SC_COMP(__NR_rt_sigreturn, sys_rt_sigreturn, compat_sys_rt_sigreturn)
 #endif
-
-/* kernel/sys.c */
 #define __NR_setpriority 140
 __SYSCALL(__NR_setpriority, sys_setpriority)
 #define __NR_getpriority 141
@@ -555,7 +553,6 @@ __SC_COMP(__NR_sendmsg, sys_sendmsg, compat_sys_sendmsg)
 __SC_COMP(__NR_recvmsg, sys_recvmsg, compat_sys_recvmsg)
 #define __NR_readahead 213
 __SC_COMP(__NR_readahead, sys_readahead, compat_sys_readahead)
-/* mm/nommu.c, also with MMU */
 #ifndef __ARCH_WANT_NO_MEMORY_SYSCALLS
 #define __NR_brk 214
 __SYSCALL(__NR_brk, sys_brk)
@@ -564,8 +561,6 @@ __SYSCALL(__NR_munmap, sys_munmap)
 #define __NR_mremap 216
 __SYSCALL(__NR_mremap, sys_mremap)
 #endif
-
-/* security/keys/keyctl.c */
 #define __NR_add_key 217
 __SYSCALL(__NR_add_key, sys_add_key)
 #define __NR_request_key 218
@@ -580,8 +575,6 @@ __SC_COMP(__NR_execve, sys_execve, compat_sys_execve)
 #define __NR3264_mmap 222
 __SC_3264(__NR3264_mmap, sys_mmap2, sys_mmap)
 #endif
-
-/* mm/fadvise.c */
 #define __NR3264_fadvise64 223
 __SC_COMP(__NR3264_fadvise64, sys_fadvise64_64, compat_sys_fadvise64_64)
 
@@ -876,8 +869,12 @@ __SYSCALL(__NR_listns, sys_listns)
 #define __NR_rseq_slice_yield 471
 __SYSCALL(__NR_rseq_slice_yield, sys_rseq_slice_yield)
 
+/* fs/open.c */
+#define __NR_fchroot 472
+__SYSCALL(__NR_fchroot, sys_fchroot)
+
 #undef __NR_syscalls
-#define __NR_syscalls 472
+#define __NR_syscalls 473
 
 /*
  * 32 bit systems traditionally used different

@@ -19,7 +19,6 @@
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -367,7 +366,7 @@ static int msg2638_ts_probe(struct i2c_client *client)
 		return -ENXIO;
 	}
 
-	msg2638 = devm_kzalloc(dev, sizeof(*msg2638), GFP_KERNEL);
+	msg2638 = devm_kzalloc_obj(dev, *msg2638);
 	if (!msg2638)
 		return -ENOMEM;
 

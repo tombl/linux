@@ -86,7 +86,7 @@ static int hac300s_probe(struct i2c_client *client)
 	struct hac300s_data *data;
 	int rv;
 
-	data = devm_kzalloc(&client->dev, sizeof(struct hac300s_data), GFP_KERNEL);
+	data = devm_kzalloc_obj(&client->dev, struct hac300s_data);
 	if (!data)
 		return -ENOMEM;
 
@@ -112,8 +112,8 @@ static const struct of_device_id hac300s_of_match[] = {
 MODULE_DEVICE_TABLE(of, hac300s_of_match);
 
 static const struct i2c_device_id hac300s_id[] = {
-	{"hac300s", 0},
-	{}
+	{ .name = "hac300s" },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, hac300s_id);
 

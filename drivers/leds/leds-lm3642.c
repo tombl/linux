@@ -304,8 +304,7 @@ static int lm3642_probe(struct i2c_client *client)
 		return -ENODATA;
 	}
 
-	chip = devm_kzalloc(&client->dev,
-			    sizeof(struct lm3642_chip_data), GFP_KERNEL);
+	chip = devm_kzalloc_obj(&client->dev, struct lm3642_chip_data);
 	if (!chip)
 		return -ENOMEM;
 
@@ -388,8 +387,8 @@ static void lm3642_remove(struct i2c_client *client)
 }
 
 static const struct i2c_device_id lm3642_id[] = {
-	{ LM3642_NAME },
-	{}
+	{ .name = LM3642_NAME },
+	{ }
 };
 
 MODULE_DEVICE_TABLE(i2c, lm3642_id);

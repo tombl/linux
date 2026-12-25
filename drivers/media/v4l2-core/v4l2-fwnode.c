@@ -581,8 +581,7 @@ int v4l2_fwnode_endpoint_alloc_parse(struct fwnode_handle *fwnode,
 		unsigned int i;
 
 		vep->link_frequencies =
-			kmalloc_array(rval, sizeof(*vep->link_frequencies),
-				      GFP_KERNEL);
+			kmalloc_objs(*vep->link_frequencies, rval);
 		if (!vep->link_frequencies)
 			return -ENOMEM;
 
@@ -632,6 +631,8 @@ int v4l2_fwnode_parse_link(struct fwnode_handle *fwnode,
 	link->remote_node = fwnode_graph_get_port_parent(fwnode);
 	if (!link->remote_node)
 		goto err_put_remote_endpoint;
+
+	fwnode_handle_put(fwnode);
 
 	return 0;
 
@@ -1256,7 +1257,7 @@ v4l2_async_nf_parse_fwnode_sensor(struct device *dev,
 	return 0;
 }
 
-int v4l2_async_register_subdev_sensor(struct v4l2_subdev *sd)
+int __v4l2_async_register_subdev_sensor(struct v4l2_subdev *sd, struct module *module)
 {
 	struct v4l2_async_notifier *notifier;
 	int ret;
@@ -1282,7 +1283,7 @@ int v4l2_async_register_subdev_sensor(struct v4l2_subdev *sd)
 	if (ret < 0)
 		goto out_cleanup;
 
-	ret = v4l2_async_register_subdev(sd);
+	ret = __v4l2_async_register_subdev(sd, module);
 	if (ret < 0)
 		goto out_unregister;
 
@@ -1300,7 +1301,7 @@ out_cleanup:
 
 	return ret;
 }
-EXPORT_SYMBOL_GPL(v4l2_async_register_subdev_sensor);
+EXPORT_SYMBOL_GPL(__v4l2_async_register_subdev_sensor);
 
 MODULE_DESCRIPTION("V4L2 fwnode binding parsing library");
 MODULE_LICENSE("GPL");

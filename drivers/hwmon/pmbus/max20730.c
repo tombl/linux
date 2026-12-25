@@ -320,7 +320,7 @@ static int max20730_init_debugfs(struct i2c_client *client,
 		return ret;
 	data->mfr_voutmin = ret;
 
-	psu = devm_kzalloc(&client->dev, sizeof(*psu), GFP_KERNEL);
+	psu = devm_kzalloc_obj(&client->dev, *psu);
 	if (!psu)
 		return -ENOMEM;
 	psu->client = client;
@@ -717,7 +717,7 @@ static int max20730_probe(struct i2c_client *client)
 
 	chip_id = (uintptr_t)i2c_get_match_data(client);
 
-	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
+	data = devm_kzalloc_obj(dev, *data);
 	if (!data)
 		return -ENOMEM;
 	data->id = chip_id;
@@ -751,11 +751,11 @@ static int max20730_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max20730_id[] = {
-	{ "max20710", max20710 },
-	{ "max20730", max20730 },
-	{ "max20734", max20734 },
-	{ "max20743", max20743 },
-	{ },
+	{ .name = "max20710", .driver_data = max20710 },
+	{ .name = "max20730", .driver_data = max20730 },
+	{ .name = "max20734", .driver_data = max20734 },
+	{ .name = "max20743", .driver_data = max20743 },
+	{ }
 };
 
 MODULE_DEVICE_TABLE(i2c, max20730_id);

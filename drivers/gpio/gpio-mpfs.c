@@ -10,7 +10,6 @@
 #include <linux/errno.h>
 #include <linux/gpio/driver.h>
 #include <linux/interrupt.h>
-#include <linux/mod_devicetable.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -139,6 +138,8 @@ static int mpfs_gpio_irq_set_type(struct irq_data *data, unsigned int type)
 	case IRQ_TYPE_LEVEL_LOW:
 		interrupt_type = MPFS_GPIO_TYPE_INT_LEVEL_LOW;
 		break;
+	default:
+		return -EINVAL;
 	}
 
 	regmap_update_bits(mpfs_gpio->regs, MPFS_GPIO_CTRL(gpio_index),
@@ -209,7 +210,7 @@ static int mpfs_gpio_probe(struct platform_device *pdev)
 	void __iomem *base;
 	int ngpios, nirqs, ret;
 
-	mpfs_gpio = devm_kzalloc(dev, sizeof(*mpfs_gpio), GFP_KERNEL);
+	mpfs_gpio = devm_kzalloc_obj(dev, *mpfs_gpio);
 	if (!mpfs_gpio)
 		return -ENOMEM;
 
@@ -254,8 +255,8 @@ static int mpfs_gpio_probe(struct platform_device *pdev)
 		gpio_irq_chip_set_chip(girq, &mpfs_gpio_irqchip);
 
 		girq->num_parents = nirqs;
-		girq->parents = devm_kcalloc(&pdev->dev, girq->num_parents,
-					     sizeof(*girq->parents), GFP_KERNEL);
+		girq->parents = devm_kzalloc_objs(&pdev->dev, *girq->parents,
+						  girq->num_parents);
 		if (!girq->parents)
 			return -ENOMEM;
 

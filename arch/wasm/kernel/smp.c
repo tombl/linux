@@ -218,7 +218,7 @@ void __init setup_smp_ipi(void)
 	if (!irq)
 		panic("no mapping for IPI_IRQ\n");
 
-	err = request_irq(irq, handle_ipi, 0, "ipi", &dummy_dev);
+	err = request_irq(irq, handle_ipi, IRQF_PERCPU, "ipi", &dummy_dev);
 	if (err)
 		panic("Failed to request irq %u (ipi): %d\n", irq, err);
 }

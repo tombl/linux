@@ -93,8 +93,7 @@ static int ina233_probe(struct i2c_client *client)
 	u16 calibration;
 	struct pmbus_driver_info *info;
 
-	info = devm_kzalloc(dev, sizeof(struct pmbus_driver_info),
-			    GFP_KERNEL);
+	info = devm_kzalloc_obj(dev, struct pmbus_driver_info);
 	if (!info)
 		return -ENOMEM;
 
@@ -168,8 +167,8 @@ static int ina233_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ina233_id[] = {
-	{"ina233", 0},
-	{}
+	{ .name = "ina233" },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ina233_id);
 

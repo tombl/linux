@@ -22,6 +22,7 @@ Currently the driver supports the following handhelds:
  - GPD Win Mini (HX370)
  - GPD Pocket 4
  - GPD Duo
+ - GPD Win 5
  - GPD Win Max 2 (6800U)
  - GPD Win Max 2 2023 (7840U)
  - GPD Win Max 2 2024 (8840U)
@@ -50,7 +51,9 @@ gpd_fan_board
        - GPD Win Mini (8840U)
        - GPD Win Mini (HX370)
        - GPD Pocket 4
+   - duo
        - GPD Duo
+       - GPD Win 5
    - mpc2
        - GPD Micro PC 2
 
@@ -67,7 +70,7 @@ pwm1_enable
   at full speed. Write "1" to set to manual, write "2" to let the EC control
   decide fan speed. Read this attribute to see current status.
 
-  NB：In consideration of the safety of the device, when setting to manual mode,
+  NB: In consideration of the safety of the device, when setting to manual mode,
   the pwm speed will be set to the maximum value (255) by default. You can set
   a different value by writing pwm1 later.
 

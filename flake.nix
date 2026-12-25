@@ -22,7 +22,7 @@
             {
               default = pkgs.stdenvNoCC.mkDerivation {
                 pname = "linux";
-                version = "7.1.5-wasm";
+                version = "7.4-wasm";
                 src = ./.;
 
                 nativeBuildInputs = with pkgs; [
