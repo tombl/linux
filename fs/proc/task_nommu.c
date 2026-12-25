@@ -76,13 +76,20 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
 		"Slack:\t%8lu bytes\n"
 		"Shared:\t%8lu bytes\n",
 		bytes, slack, sbytes);
+
+	/* a program's memory is outside the kernel's, see wasm_account_user_memory() */
+	if (IS_ENABLED(CONFIG_WASM))
+		seq_printf(m, "VmHWM:\t%8lu kB\nVmRSS:\t%8lu kB\n",
+			   get_mm_hiwater_rss(mm) << (PAGE_SHIFT - 10),
+			   get_mm_rss(mm) << (PAGE_SHIFT - 10));
 }
 
 unsigned long task_vsize(struct mm_struct *mm)
 {
 	VMA_ITERATOR(vmi, mm, 0);
 	struct vm_area_struct *vma;
-	unsigned long vsize = 0;
+	unsigned long vsize = IS_ENABLED(CONFIG_WASM) ?
+		get_mm_rss(mm) << PAGE_SHIFT : 0;
 
 	mmap_read_lock(mm);
 	for_each_vma(vmi, vma)
@@ -117,6 +124,8 @@ unsigned long task_statm(struct mm_struct *mm,
 	mmap_read_unlock(mm);
 	size >>= PAGE_SHIFT;
 	size += *text + *data;
+	if (IS_ENABLED(CONFIG_WASM))
+		size += get_mm_rss(mm);
 	*resident = size;
 	return size;
 }

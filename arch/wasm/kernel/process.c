@@ -232,10 +232,14 @@ static void __noreturn run_user(void)
 	for (;;) {
 		/* A new task may trap before a syscall has ever set this. */
 		regs->user_mode = 1;
+		wasm_account_user_memory();
 		if (!wasm_user_call())
 			break;
 		set_stack_pointer(sp);
 	}
+
+	/* it may have grown since the last tick */
+	wasm_account_user_memory();
 
 	/*
 	 * The image trapped, or its entry point returned without exiting, which
@@ -253,6 +257,9 @@ struct task_struct *__switch_to(struct task_struct *from,
 	struct thread_info *to_info = task_thread_info(to);
 	struct task_struct *prev;
 	int cpu, other_cpu;
+
+	/* it may have grown since the last tick, and takes none while it sleeps */
+	wasm_account_user_memory();
 
 	cpu = atomic_xchg(&from_info->running_cpu, WASM_CPU_PARKED);
 	BUG_ON(current != from);

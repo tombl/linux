@@ -36,6 +36,91 @@ static int ramfs_nommu_mmap_prepare(struct vm_area_desc *desc);
 static long ramfs_nommu_fallocate(struct file *file, int mode, loff_t offset,
 				  loff_t len);
 
+/*
+ * As in tmpfs, reading a hole returns zeros and allocates nothing. A ramfs page
+ * cannot be reclaimed, so the page that generic_file_read_iter() would add
+ * stays until the file is truncated or deleted.
+ */
+static ssize_t ramfs_nommu_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct file *file = iocb->ki_filp;
+	struct address_space *mapping = file->f_mapping;
+	ssize_t retval = 0;
+
+	while (iov_iter_count(to)) {
+		loff_t pos = iocb->ki_pos;
+		loff_t size = i_size_read(mapping->host);
+		struct folio *folio;
+		size_t offset, nr, ret;
+
+		if (pos >= size)
+			break;
+
+		folio = filemap_get_folio(mapping, pos >> PAGE_SHIFT);
+		/* a page that its first write has not filled yet is a hole too */
+		if (!IS_ERR(folio) && !folio_test_uptodate(folio)) {
+			folio_put(folio);
+			folio = ERR_PTR(-ENOENT);
+		}
+
+		/*
+		 * A truncate may have zeroed the end of the page. A write may
+		 * have filled the hole and then grown the file: the next pass
+		 * reads what it added.
+		 */
+		size = min(size, i_size_read(mapping->host));
+		if (pos >= size) {
+			if (!IS_ERR(folio))
+				folio_put(folio);
+			break;
+		}
+
+		if (IS_ERR(folio)) {
+			offset = offset_in_page(pos);
+			nr = min_t(loff_t, size - pos, PAGE_SIZE - offset);
+			nr = min(nr, iov_iter_count(to));
+			ret = iov_iter_zero(nr, to);
+		} else {
+			offset = offset_in_folio(folio, pos);
+			nr = min_t(loff_t, size - pos,
+				   folio_size(folio) - offset);
+			nr = min(nr, iov_iter_count(to));
+			ret = copy_folio_to_iter(folio, offset, nr, to);
+			folio_put(folio);
+		}
+
+		retval += ret;
+		iocb->ki_pos += ret;
+		if (ret < nr) {
+			if (!retval)
+				retval = -EFAULT;
+			break;
+		}
+		cond_resched();
+	}
+
+	file_accessed(file);
+	return retval;
+}
+
+/* Data is spliced from the file's own pages, a hole from temporary ones. */
+static ssize_t ramfs_nommu_splice_read(struct file *in, loff_t *ppos,
+				       struct pipe_inode_info *pipe,
+				       size_t len, unsigned int flags)
+{
+	loff_t size = i_size_read(in->f_mapping->host);
+	loff_t hole;
+
+	if (*ppos >= size)
+		return 0;
+	len = min_t(loff_t, len, size - *ppos);
+	hole = mapping_seek_hole_data(in->f_mapping, *ppos, *ppos + len,
+				      SEEK_HOLE);
+	if (hole > *ppos)
+		return filemap_splice_read(in, ppos, pipe, hole - *ppos, flags);
+	return copy_splice_read(in, ppos, pipe, len, flags);
+}
+
 static ssize_t ramfs_nommu_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -68,10 +153,10 @@ const struct file_operations ramfs_file_operations = {
 	.mmap_capabilities	= ramfs_mmap_capabilities,
 	.mmap_prepare		= ramfs_nommu_mmap_prepare,
 	.get_unmapped_area	= ramfs_nommu_get_unmapped_area,
-	.read_iter		= generic_file_read_iter,
+	.read_iter		= ramfs_nommu_read_iter,
 	.write_iter		= ramfs_nommu_write_iter,
 	.fsync			= noop_fsync,
-	.splice_read		= filemap_splice_read,
+	.splice_read		= ramfs_nommu_splice_read,
 	.splice_write		= iter_file_splice_write,
 	.llseek			= generic_file_llseek,
 	.fallocate		= ramfs_nommu_fallocate,
