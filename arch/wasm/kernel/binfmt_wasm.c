@@ -341,11 +341,23 @@ static int spawn_exec_successor(struct linux_binprm *bprm)
  * exec'd, the worker owns its memory and later execs hand off as usual. If
  * the parent has already gone, the child is the last user, and handing off
  * releases the memory.
+ *
+ * A COPY clone's first exec, as when a shell forks to run a command, also
+ * runs in place, if no other task uses the snapshot. The host zeroes the
+ * snapshot's memory past the point of no return and instantiates the new
+ * image in it, or asks for a successor if the image cannot use that memory.
+ * It must reuse that memory rather than drop it for a new one: only a garbage
+ * collection in this worker would free the old one, and V8 never runs one
+ * while the worker waits in the kernel, which it does for as long as the
+ * process lives.
  */
 static bool exec_in_place(void)
 {
-	return current_thread_info()->borrowed_user_memory &&
-	       atomic_read(&current->mm->mm_users) > 1;
+	struct thread_info *ti = current_thread_info();
+	int users = atomic_read(&current->mm->mm_users);
+
+	return (ti->borrowed_user_memory && users > 1) ||
+	       (ti->copied_user_memory && users == 1);
 }
 
 static int load_wasm_binary(struct linux_binprm *bprm)
@@ -417,6 +429,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		current_thread_info()->exec_preparing = true;
 		ret = wasm_user_exec_prepare();
 		current_thread_info()->exec_preparing = false;
+		if (ret == WASM_EXEC_PREPARE_SUCCESSOR) {
+			in_place = false;
+			ret = spawn_exec_successor(bprm);
+		}
 	} else
 		ret = spawn_exec_successor(bprm);
 	if (ret)
@@ -434,6 +450,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	WRITE_ONCE(current_thread_info()->context_mm, NULL);
 	/* Either way, the task now owns the memory of its image. */
 	current_thread_info()->borrowed_user_memory = false;
+	current_thread_info()->copied_user_memory = false;
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
@@ -449,7 +466,16 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	finalize_exec(bprm);
 
 	if (in_place) {
-		wasm_user_exec_instantiate();
+		/*
+		 * In a reused snapshot, the image's start function runs only
+		 * now, and gets no syscalls, as in exec_prepare(). If it fails,
+		 * the task dies, as one that faulted in its new image would.
+		 */
+		current_thread_info()->exec_preparing = true;
+		ret = wasm_user_exec_instantiate();
+		current_thread_info()->exec_preparing = false;
+		if (ret)
+			force_fatal_sig(SIGSEGV);
 		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);

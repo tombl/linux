@@ -48,6 +48,11 @@ struct thread_info {
 	 * CLONE_VM child that has not exec'd yet. See load_wasm_binary().
 	 */
 	bool borrowed_user_memory;
+	/*
+	 * This worker made the task's user memory as a COPY clone's snapshot,
+	 * and the task has not exec'd since. See exec_in_place().
+	 */
+	bool copied_user_memory;
 	/* exec_prepare() is instantiating the new image; see wasm_syscall(). */
 	bool exec_preparing;
 	/*
@@ -75,6 +80,7 @@ struct thread_info {
 		.exec_handoff = false,               \
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
+		.copied_user_memory = false,         \
 		.exec_preparing = false,             \
 		.spawns_pending = ATOMIC_INIT(0),    \
 	}
