@@ -169,7 +169,12 @@ unsigned long arch_local_save_flags(void)
 
 static void run_pending(struct pending_irqs *p)
 {
-	u64 summary = atomic64_xchg(&p->summary, 0);
+	u64 summary;
+
+	/* Every irq enable comes here, and a read costs far less than an xchg. */
+	if (!atomic64_read(&p->summary))
+		return;
+	summary = atomic64_xchg(&p->summary, 0);
 
 	while (summary) {
 		int word = __ffs64(summary);
@@ -189,8 +194,7 @@ static void run_pending(struct pending_irqs *p)
 static void run_irqs(void)
 {
 	run_pending(this_cpu_ptr(&irq_pending));
-	if (atomic64_read(&irq_unclaimed.summary))
-		run_pending(&irq_unclaimed);
+	run_pending(&irq_unclaimed);
 }
 
 __attribute__((export_name("trigger_irq_for_cpu"))) void
