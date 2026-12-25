@@ -417,13 +417,11 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		pid_t child = 1; \
 		int status = 0; \
 		/* Makes sure there is only one teardown, even when child forks again. */ \
-		_metadata->no_teardown = mmap(NULL, sizeof(*_metadata->no_teardown), \
-			PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+		_metadata->no_teardown = __shared_alloc(sizeof(*_metadata->no_teardown)); \
 		*_metadata->no_teardown = true; \
 		if (sizeof(*self) > 0) { \
 			if (fixture_name##_teardown_parent) { \
-				self = mmap(NULL, sizeof(*self), PROT_READ | PROT_WRITE, \
-					MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+				self = __shared_alloc(sizeof(*self)); \
 			} else { \
 				__kselftest_memset_safe(&self_private, 0, sizeof(self_private)); \
 				self = &self_private; \
@@ -432,25 +430,25 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		_metadata->variant = variant->data; \
 		_metadata->self = self; \
 		/* _metadata and potentially self are shared with all forks. */ \
-		child = fork(); \
+		child = __fixture_fork(); \
 		if (child == 0) { \
 			fixture_name##_setup(_metadata, self, variant->data); \
 			/* Let setup failure terminate early. */ \
-			if (_metadata->exit_code) \
-				_exit(0); \
-			*_metadata->no_teardown = false; \
-			fixture_name##_##test_name(_metadata, self, variant->data); \
-			_metadata->teardown_fn(false, _metadata, self, variant->data); \
-			_exit(0); \
+			if (!_metadata->exit_code) { \
+				*_metadata->no_teardown = false; \
+				fixture_name##_##test_name(_metadata, self, variant->data); \
+				_metadata->teardown_fn(false, _metadata, self, variant->data); \
+			} \
+			__fixture_exit(); \
 		} else if (child < 0 || child != waitpid(child, &status, 0)) { \
 			ksft_print_msg("ERROR SPAWNING TEST GRANDCHILD\n"); \
 			_metadata->exit_code = KSFT_FAIL; \
 		} \
 		_metadata->teardown_fn(true, _metadata, self, variant->data); \
-		munmap(_metadata->no_teardown, sizeof(*_metadata->no_teardown)); \
+		__shared_free(_metadata->no_teardown, sizeof(*_metadata->no_teardown)); \
 		_metadata->no_teardown = NULL; \
 		if (self && fixture_name##_teardown_parent) \
-			munmap(self, sizeof(*self)); \
+			__shared_free(self, sizeof(*self)); \
 		if (WIFEXITED(status)) { \
 			if (WEXITSTATUS(status)) \
 				_metadata->exit_code = WEXITSTATUS(status); \
@@ -471,8 +469,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 	static void __attribute__((constructor(KSELFTEST_PRIO_TEST))) \
 			_register_##fixture_name##_##test_name(void) \
 	{ \
-		struct __test_metadata *object = mmap(NULL, sizeof(*object), \
-			PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+		struct __test_metadata *object = __shared_alloc(sizeof(*object)); \
 		object->name = #test_name; \
 		object->fn = &wrapper_##fixture_name##_##test_name; \
 		object->fixture = &_##fixture_name##_fixture_object; \
@@ -959,6 +956,54 @@ static inline void __register_xfail(struct __test_xfail *xf)
 	__LIST_APPEND(xf->variant->xfails, xf);
 }
 
+/*
+ * With KSELFTEST_HARNESS_NO_FORK every test runs in the harness's own process,
+ * for systems that have neither fork() nor mmap(). A failed ASSERT_*() then
+ * ends the whole run.
+ */
+#ifdef KSELFTEST_HARNESS_NO_FORK
+static inline void *__shared_alloc(size_t size)
+{
+	return calloc(1, size);
+}
+
+static inline void __shared_free(void *ptr, size_t size)
+{
+	free(ptr);
+}
+
+static inline pid_t __fixture_fork(void)
+{
+	return 0;
+}
+
+static inline void __fixture_exit(void)
+{
+}
+#else
+/* Zeroed memory that the harness shares with the tests it forks. */
+static inline void *__shared_alloc(size_t size)
+{
+	return mmap(NULL, size, PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+}
+
+static inline void __shared_free(void *ptr, size_t size)
+{
+	munmap(ptr, size);
+}
+
+static inline pid_t __fixture_fork(void)
+{
+	return fork();
+}
+
+static inline void __fixture_exit(void)
+{
+	_exit(0);
+}
+#endif
+
 static inline int __bail(int for_realz, struct __test_metadata *t)
 {
 	/* if this is ASSERT, return immediately. */
@@ -1300,41 +1345,29 @@ static int test_harness_run(int argc, char **argv)
 		}
 	}
 
-#ifdef KSELFTEST_HARNESS_NO_FORK
-	{
-		struct __test_results local_results;
+	results = __shared_alloc(sizeof(*results));
 
-		results = &local_results;
-#else
-		results = mmap(NULL, sizeof(*results), PROT_READ | PROT_WRITE,
-			       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-#endif
-
-		ksft_print_header();
-		ksft_set_plan(test_count);
-		ksft_print_msg("Starting %u tests from %u test cases.\n",
-		       test_count, case_count);
-		for (f = __fixture_list; f; f = f->next) {
-			for (v = f->variant ?: &no_variant; v; v = v->next) {
-				for (t = f->tests; t; t = t->next) {
-					if (!test_enabled(argc, argv, f, v, t))
-						continue;
-					count++;
-					t->results = results;
-					__run_test(f, v, t);
-					t->results = NULL;
-					if (__test_passed(t))
-						pass_count++;
-					else
-						ret = 1;
-				}
+	ksft_print_header();
+	ksft_set_plan(test_count);
+	ksft_print_msg("Starting %u tests from %u test cases.\n",
+	       test_count, case_count);
+	for (f = __fixture_list; f; f = f->next) {
+		for (v = f->variant ?: &no_variant; v; v = v->next) {
+			for (t = f->tests; t; t = t->next) {
+				if (!test_enabled(argc, argv, f, v, t))
+					continue;
+				count++;
+				t->results = results;
+				__run_test(f, v, t);
+				t->results = NULL;
+				if (__test_passed(t))
+					pass_count++;
+				else
+					ret = 1;
 			}
 		}
-#ifdef KSELFTEST_HARNESS_NO_FORK
 	}
-#else
-		munmap(results, sizeof(*results));
-#endif
+	__shared_free(results, sizeof(*results));
 
 	ksft_print_msg("%s: %u / %u tests passed.\n", ret ? "FAILED" : "PASSED",
 			pass_count, count);
