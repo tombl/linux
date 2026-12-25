@@ -9,6 +9,7 @@
 #include <linux/timekeeping.h>
 #include <linux/workqueue.h>
 #include <asm/irq.h>
+#include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <asm/param.h>
 #include <asm/timex.h>
@@ -88,6 +89,7 @@ static irqreturn_t timer_interrupt(int irq, void *dev)
 {
 	struct clock_event_device *evt = this_cpu_ptr(&clockevent);
 
+	wasm_account_user_memory();
 	if (evt->event_handler)
 		evt->event_handler(evt);
 
