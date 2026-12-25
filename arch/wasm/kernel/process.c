@@ -1,3 +1,4 @@
+#include <asm/chunk.h>
 #include <asm/delay.h>
 #include <asm/globals.h>
 #include <asm/irq.h>
@@ -171,7 +172,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	task_thread_info(dst)->bootstrap = NULL;
 	task_thread_info(dst)->exec_restart = false;
 	task_thread_info(dst)->borrowed_user_memory = false;
-	task_thread_info(dst)->exec_preparing = false;
 	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
 	return 0;
 }
@@ -226,6 +226,7 @@ static void __noreturn kernel_trap(struct pt_regs *regs)
  */
 static void __noreturn run_user(void)
 {
+	struct thread_info *ti = current_thread_info();
 	struct pt_regs *regs = current_pt_regs();
 	void *sp = get_stack_pointer();
 
@@ -233,7 +234,7 @@ static void __noreturn run_user(void)
 		/* A new task may trap before a syscall has ever set this. */
 		regs->user_mode = 1;
 		wasm_account_user_memory();
-		if (!wasm_user_call())
+		if (!wasm_user_call(ti->entry, ti->entry_arg))
 			break;
 		set_stack_pointer(sp);
 	}
@@ -464,6 +465,8 @@ static void noinline_for_stack exec_entry_inner(struct task_struct *task)
 	WRITE_ONCE(info->context_mm, task->mm);
 	wasm_service_remote_request(task);
 
+	if (wasm_load_program())
+		force_fatal_sig(SIGSEGV);
 	syscall_exit_to_user_mode(regs);
 	run_user();
 }
@@ -526,35 +529,35 @@ static int __init spawn_wait_init(void)
 core_initcall(spawn_wait_init);
 
 int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
-			   size_t name_len, enum wasm_user_memory user_memory)
+			   size_t name_len, enum wasm_user_memory user_memory,
+			   struct wasm_spawn_wait *wait)
 {
-	struct wasm_spawn_wait wait = { .status = 0 };
 	unsigned long flags;
 	int ret;
 
 	if (WARN_ON_ONCE(spawn_irq < 0))
 		return -ENODEV;
-	wait.irq = spawn_irq;
-	init_completion(&wait.done);
+	wait->irq = spawn_irq;
+	init_completion(&wait->done);
 
 	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_add_tail(&wait.node, &spawn_waits);
+	list_add_tail(&wait->node, &spawn_waits);
 	spin_unlock_irqrestore(&spawn_waits_lock, flags);
 
 	ret = wasm_kernel_spawn_worker(fn, arg, name, name_len, user_memory,
-				       &wait);
+				       wait);
 	if (!ret) {
 		/*
 		 * The new worker reads the parent's memory, so this cannot
 		 * be interrupted: a COPY source must stay stable until then.
 		 */
-		wait_for_completion(&wait.done);
-		ret = READ_ONCE(wait.status);
+		wait_for_completion(&wait->done);
+		ret = READ_ONCE(wait->status);
 		ret = ret == 1 ? 0 : ret;
 	}
 
 	spin_lock_irqsave(&spawn_waits_lock, flags);
-	list_del(&wait.node);
+	list_del(&wait->node);
 	spin_unlock_irqrestore(&spawn_waits_lock, flags);
 
 	return ret;
@@ -613,9 +616,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 * any request from being published until the copy is complete.
 	 */
 	if (user_memory == WASM_USER_MEMORY_COPY) {
+		struct wasm_spawn_wait wait = {};
+
 		mutex_lock(&current->mm->context.remote.mutex);
 		ret = wasm_spawn_worker_wait(&task_entry, bootstrap_args, name,
-					     name_len, user_memory);
+					     name_len, user_memory, &wait);
 		mutex_unlock(&current->mm->context.remote.mutex);
 	} else {
 		/* Counted until the task runs or its fork fails. */

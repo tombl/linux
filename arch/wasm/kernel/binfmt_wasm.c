@@ -1,5 +1,6 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <asm/chunk.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
 #include <linux/auxvec.h>
@@ -17,8 +18,6 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 
-/* Four pages amortize host calls without requiring a large kernel allocation. */
-#define WASM_EXEC_MAX_CHUNK_SIZE SZ_256K
 #define WASM_ARG_LIMIT SZ_256K
 #define WASM32_MAX_MEMORY_PAGES (1U << (32 - PAGE_SHIFT))
 
@@ -73,17 +72,6 @@ static struct linux_binfmt wasm_format = {
 	.module = THIS_MODULE,
 	.load_binary = load_wasm_binary,
 };
-
-static int file_get_size(struct file *f, loff_t *size)
-{
-	struct kstat stat;
-	int ret = vfs_getattr(&f->f_path, &stat, STATX_SIZE,
-			      AT_STATX_SYNC_AS_STAT);
-	if (ret)
-		return ret;
-	*size = stat.size;
-	return 0;
-}
 
 static size_t process_offset(struct wasm_exec_args *exec, const void *ptr)
 {
@@ -347,12 +335,17 @@ restore:
 }
 
 /*
- * Spawn the worker that will run the compiled image, while exec can still
- * fail: the successor allocates the image's memory, so -ENOMEM reaches the
- * caller. See wasm_exec_entry().
+ * Spawn the worker that will run the program, while exec can still fail: the
+ * successor allocates the program's memory, so -ENOMEM reaches the caller. See
+ * wasm_exec_entry().
  */
-static int spawn_exec_successor(struct linux_binprm *bprm)
+static int spawn_exec_successor(struct linux_binprm *bprm, u32 minimum_pages,
+				u32 maximum_pages)
 {
+	struct wasm_spawn_wait wait = {
+		.minimum_pages = minimum_pages,
+		.maximum_pages = maximum_pages,
+	};
 	char name[TASK_COMM_LEN + 16];
 	int name_len;
 
@@ -360,7 +353,7 @@ static int spawn_exec_successor(struct linux_binprm *bprm)
 			     kbasename(bprm->filename), task_pid_nr(current));
 
 	return wasm_spawn_worker_wait(wasm_exec_entry, current, name, name_len,
-				      WASM_USER_MEMORY_EXEC);
+				      WASM_USER_MEMORY_EXEC, &wait);
 }
 
 /*
@@ -379,75 +372,44 @@ static bool exec_in_place(void)
 
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
-	loff_t offset = 0;
-	u8 *chunk = NULL;
-	int ret;
-	loff_t filesize;
-	bool compiling = false;
+	struct thread_info *ti = current_thread_info();
+	const struct wasm_chunk_info *info;
+	struct wasm_chunk *chunk;
 	bool in_place = false;
-	u32 chunk_size;
+	u32 maximum;
+	int ret;
 
-	if (strncmp(bprm->buf, "\0asm\1\0\0\0", 8))
+	if (memcmp(bprm->buf, WASM_HEADER, WASM_HEADER_SIZE))
 		return -ENOEXEC;
 
-	ret = file_get_size(bprm->file, &filesize);
-	if (ret < 0)
-		return ret;
-	if (filesize > U32_MAX)
-		return -EFBIG;
-
-	chunk_size = min_t(loff_t, filesize, WASM_EXEC_MAX_CHUNK_SIZE);
-	chunk = kmalloc(chunk_size, GFP_KERNEL);
-	if (!chunk)
-		return -ENOMEM;
-
-	ret = wasm_user_compile_begin((u32)filesize);
-	if (ret)
+	chunk = wasm_chunk_open(bprm->file);
+	if (IS_ERR(chunk)) {
+		ret = PTR_ERR(chunk);
 		goto err;
-	compiling = true;
-
-	while (offset < filesize) {
-		u32 size = min_t(loff_t, filesize - offset, chunk_size);
-		loff_t chunk_offset = offset;
-		ssize_t read = kernel_read(bprm->file, chunk, size, &offset);
-
-		if (read < 0) {
-			ret = read;
-			goto err;
-		}
-		if (!read) {
-			ret = -EIO;
-			goto err;
-		}
-		ret = wasm_user_compile_write(chunk, (u32)chunk_offset,
-					      (u32)read);
-		if (ret)
-			goto err;
+	}
+	/* The new mm's, which outlives this exec only if it succeeds. */
+	bprm->mm->context.program = chunk;
+	if (!wasm_chunk_is_program(chunk)) {
+		ret = -ENOEXEC;
+		goto err;
+	}
+	info = wasm_chunk_info(chunk);
+	maximum = min(info->memory_max, user_memory_limit_pages());
+	if (maximum < info->memory_min) {
+		ret = -ENOMEM;
+		goto err;
 	}
 
-	ret = wasm_user_compile_end(user_memory_limit_pages());
-	if (ret)
-		goto err;
-
-	kfree(chunk);
-	chunk = NULL;
-
-	/* Fail on bad arguments before allocating the image's memory. */
+	/* Fail on bad arguments before allocating the program's memory. */
 	ret = copy_args(bprm);
 	if (ret)
 		goto err;
 
 	in_place = exec_in_place();
-	if (in_place) {
-		/*
-		 * Instantiating runs the image's start function, while this
-		 * worker still hosts the parent's memory and exec can fail.
-		 */
-		current_thread_info()->exec_preparing = true;
-		ret = wasm_user_exec_prepare();
-		current_thread_info()->exec_preparing = false;
-	} else
-		ret = spawn_exec_successor(bprm);
+	if (in_place)
+		ret = wasm_user_space_new(info->memory_min, maximum);
+	else
+		ret = spawn_exec_successor(bprm, info->memory_min, maximum);
 	if (ret)
 		goto err;
 
@@ -457,12 +419,13 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	// point of no return starts here
 
 	/*
-	 * This worker keeps the old image until it leaves or instantiates the
-	 * new one; until then, nothing can service remote access to the new mm.
+	 * This worker keeps the old image until it leaves or enters the new
+	 * one's space; until then, nothing can service remote access to the new
+	 * mm.
 	 */
-	WRITE_ONCE(current_thread_info()->context_mm, NULL);
+	WRITE_ONCE(ti->context_mm, NULL);
 	/* Either way, the task now owns the memory of its image. */
-	current_thread_info()->borrowed_user_memory = false;
+	ti->borrowed_user_memory = false;
 
 	set_personality(PER_LINUX_32BIT);
 	setup_new_exec(bprm);
@@ -477,30 +440,32 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	finalize_exec(bprm);
 
+	ti->entry = WASM_ENTRY_SLOT;
+	ti->entry_arg = 0;
 	if (in_place) {
-		wasm_user_exec_instantiate();
-		WRITE_ONCE(current_thread_info()->context_mm, current->mm);
+		wasm_user_space_enter();
+		WRITE_ONCE(ti->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);
+		if (wasm_load_program())
+			force_fatal_sig(SIGSEGV);
 		/* Enter the new image on the way back to userspace. */
-		current_thread_info()->exec_restart = true;
+		ti->exec_restart = true;
 	} else {
 		/* Hand the task to the successor on the way back to userspace. */
-		current_thread_info()->exec_handoff = true;
+		ti->exec_handoff = true;
 	}
 
 	return 0;
 err:
 	/* This also frees the in-place memory or ends the successor. */
-	if (compiling)
-		wasm_user_compile_abort();
+	wasm_user_space_drop();
 	/*
 	 * Dropping the memory of a failed image need not release it, as
 	 * ending a worker does, so fail in place at most once per worker.
 	 */
 	if (in_place)
-		current_thread_info()->borrowed_user_memory = false;
-	kfree(chunk);
+		ti->borrowed_user_memory = false;
 	return ret;
 }
 
