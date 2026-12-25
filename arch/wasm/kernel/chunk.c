@@ -119,6 +119,12 @@ struct wasm_chunk {
 	/* When it was last opened, in jiffies. */
 	unsigned long used;
 	struct wasm_publish publish;
+	/*
+	 * What a loader mapped for this program lately, by handle: the next
+	 * exec's worker starts with those that are still cached.
+	 */
+	u32 needs[WASM_IMAGE_CHUNKS - 2];
+	u32 nr_needs;
 };
 
 static atomic_t last_handle;
@@ -135,6 +141,9 @@ static int publish_irq = -1;
 
 /* Numbers that depend on where the chunk goes. */
 enum { MEMORY_BASE, TABLE_BASE };
+/* The globals and tags of a space. */
+enum { STACK_POINTER, TLS_BASE };
+enum { CPP_EXCEPTION, C_LONGJMP };
 
 /*
  * What a chunk may import. The kernel offers all of it to every chunk, and the
@@ -155,13 +164,23 @@ static const struct {
 		void *function;
 		u32 number;
 	};
-	/* A function's number of pointer parameters, and its result. */
+	/* How many pointers it takes, and a function's result. */
 	u8 params, result;
 } imports[] = {
 	{ "env", "memory", WASM_OFFER_MEMORY },
 	{ "env", "__indirect_function_table", WASM_OFFER_TABLE },
 	{ "env", "__memory_base", WASM_OFFER_NUMBER, { .number = MEMORY_BASE } },
 	{ "env", "__table_base", WASM_OFFER_NUMBER, { .number = TABLE_BASE } },
+	/*
+	 * What all code in a thread shares, as the toolchain has it: registers,
+	 * and what C++ and longjmp() throw. A chunk with its own uses that.
+	 */
+	{ "env", "__stack_pointer", WASM_OFFER_GLOBAL,
+	  { .number = STACK_POINTER } },
+	{ "env", "__tls_base", WASM_OFFER_GLOBAL, { .number = TLS_BASE } },
+	{ "env", "__cpp_exception", WASM_OFFER_TAG,
+	  { .number = CPP_EXCEPTION }, 1 },
+	{ "env", "__c_longjmp", WASM_OFFER_TAG, { .number = C_LONGJMP }, 1 },
 	{ "linux", "syscall", WASM_OFFER_FUNCTION, { wasm_syscall }, 7, PTR },
 	{ "linux", "get_thread_area", WASM_OFFER_FUNCTION,
 	  { wasm_get_thread_area }, 0, PTR },
@@ -187,6 +206,7 @@ struct reader {
 #define WINDOW_SIZE SZ_4K
 
 enum wasm_section {
+	SECTION_CUSTOM = 0,
 	SECTION_TYPE = 1,
 	SECTION_IMPORT = 2,
 	SECTION_TABLE = 4,
@@ -361,7 +381,7 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 			 struct wasm_chunk_info *info)
 {
 	/* What wasm calls each kind of import. */
-	enum { FUNCTION, TABLE, MEMORY, GLOBAL };
+	enum { FUNCTION, TABLE, MEMORY, GLOBAL, TAG };
 	char module[8], name[32];
 	u8 wide = sizeof(long) == 8 ? LIMITS_64 : 0;
 	u32 max;
@@ -394,6 +414,13 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 	case WASM_OFFER_NUMBER:
 		/* Immutable, and as wide as a pointer. */
 		return kind == GLOBAL && read_byte(r) == PTR && !read_byte(r);
+	case WASM_OFFER_GLOBAL:
+		/* Mutable, and as wide as a pointer. */
+		return kind == GLOBAL && read_byte(r) == PTR && read_byte(r) == 1;
+	case WASM_OFFER_TAG:
+		if (kind != TAG || read_byte(r))
+			return false;
+		break;
 	case WASM_OFFER_FUNCTION:
 		if (kind != FUNCTION)
 			return false;
@@ -461,6 +488,32 @@ static int check_chunk(struct file *file, u32 file_size,
 		r.end = file_size;
 	}
 	return 0;
+}
+
+/*
+ * Reads the path of the loader that a program asks for, like ELF's PT_INTERP,
+ * from the start of its file: a custom section that comes before all others.
+ */
+bool wasm_read_interp(void *start, u32 size, char *path, size_t path_size)
+{
+	struct reader r = { .pos = WASM_HEADER_SIZE, .end = size,
+			    .window = start, .len = size };
+	char name[sizeof("linux.interp")];
+	u64 length;
+
+	if (read_byte(&r) != SECTION_CUSTOM)
+		return false;
+	length = read_leb(&r);
+	if (r.err || length > r.end - r.pos)
+		return false;
+	r.end = r.pos + length;
+	read_name(&r, name, sizeof(name));
+	length = r.end - r.pos;
+	if (r.err || strcmp(name, "linux.interp") || length >= path_size)
+		return false;
+	memcpy(path, start + r.pos, length);
+	path[length] = 0;
+	return true;
 }
 
 /* The most bytes of a file to copy at once on their way to the host. */
@@ -606,6 +659,19 @@ static irqreturn_t publish_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/* Finds a chunk that is in the cache, or on its way there. */
+static struct wasm_chunk *lookup(const struct chunk_key *key, u32 hash)
+{
+	struct wasm_chunk *chunk;
+
+	lockdep_assert_held(&cache_lock);
+	hash_for_each_possible(chunks, chunk, node, hash) {
+		if (!memcmp(&chunk->key, key, sizeof(*key)))
+			return chunk;
+	}
+	return NULL;
+}
+
 /*
  * Returns the cached chunk that has fresh's key, or NULL if the caller is to
  * compile fresh. That is then in the cache, unless another task failed to
@@ -617,9 +683,8 @@ static struct wasm_chunk *find_or_add(struct wasm_chunk *fresh, bool *added)
 	struct wasm_chunk *chunk;
 
 	scoped_guard(spinlock_irq, &cache_lock) {
-		hash_for_each_possible(chunks, chunk, node, hash) {
-			if (memcmp(&chunk->key, &fresh->key, sizeof(chunk->key)))
-				continue;
+		chunk = lookup(&fresh->key, hash);
+		if (chunk) {
 			wasm_chunk_get(chunk);
 			/* Also if the compile that it waits for fails. */
 			cache_hits++;
@@ -649,6 +714,59 @@ wait:
 }
 
 /*
+ * FUSE keeps attributes for a while, in which a file that changed on the server
+ * would still look the same, so this asks for fresh ones. The caller has checked
+ * permissions.
+ */
+static int stat_file(struct file *file, struct kstat *stat)
+{
+	return vfs_getattr_nosec(&file->f_path, stat,
+				 STATX_BASIC_STATS | STATX_CHANGE_COOKIE,
+				 AT_STATX_FORCE_SYNC);
+}
+
+/* Returns the chunk that a file holds if the page has it, or NULL. */
+struct wasm_chunk *wasm_chunk_find(struct file *file)
+{
+	struct chunk_key key = {};
+	struct wasm_chunk *chunk;
+	struct kstat stat;
+
+	if (stat_file(file, &stat) || !get_key(file, &stat, &key))
+		return NULL;
+	guard(spinlock_irq)(&cache_lock);
+	chunk = lookup(&key, jhash(&key, sizeof(key), 0));
+	return chunk && chunk->ready ? wasm_chunk_get(chunk) : NULL;
+}
+
+/* Notes that a process that runs image has mapped chunk. */
+void wasm_chunk_add_need(struct wasm_chunk *image, struct wasm_chunk *chunk)
+{
+	guard(spinlock_irq)(&cache_lock);
+	for (int i = 0; i < ARRAY_SIZE(image->needs); i++) {
+		if (image->needs[i] == chunk->handle)
+			return;
+	}
+	/* The oldest goes: it may be from before a library was replaced. */
+	image->needs[image->nr_needs++ % ARRAY_SIZE(image->needs)] =
+		chunk->handle;
+}
+
+/* Lists the handles of image and of what it needs, and returns how many. */
+u32 wasm_chunk_needs(struct wasm_chunk *image, u32 *handles, u32 max)
+{
+	u32 nr = 0;
+
+	guard(spinlock_irq)(&cache_lock);
+	handles[nr++] = image->handle;
+	for (int i = 0; i < ARRAY_SIZE(image->needs) && nr < max; i++) {
+		if (image->needs[i])
+			handles[nr++] = image->needs[i];
+	}
+	return nr;
+}
+
+/*
  * Returns the chunk that a file holds, from the cache or checked and compiled
  * now, in which case this worker holds the module until it compiles another or
  * drops its next space.
@@ -660,14 +778,7 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	struct kstat stat;
 	int ret;
 
-	/*
-	 * FUSE keeps attributes for a while, in which a file that changed on
-	 * the server would still look the same, so ask for fresh ones. Exec
-	 * has checked permissions.
-	 */
-	ret = vfs_getattr_nosec(&file->f_path, &stat,
-				STATX_BASIC_STATS | STATX_CHANGE_COOKIE,
-				AT_STATX_FORCE_SYNC);
+	ret = stat_file(file, &stat);
 	if (ret)
 		return ERR_PTR(ret);
 	if (stat.size > WASM_CHUNK_MAX_SIZE)
@@ -702,6 +813,21 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	}
 	wasm_chunk_put(chunk);
 	return ERR_PTR(ret);
+}
+
+/* Reads a chunk's headers, without compiling it. */
+int wasm_read_info(struct file *file, struct wasm_chunk_info *info)
+{
+	struct kstat stat;
+	int ret;
+
+	ret = stat_file(file, &stat);
+	if (ret)
+		return ret;
+	if (stat.size > WASM_CHUNK_MAX_SIZE)
+		return -EFBIG;
+	*info = (struct wasm_chunk_info){};
+	return check_chunk(file, stat.size, info);
 }
 
 /* Returns the chunk that a file holds, like wasm_chunk_open(), but uncached. */
@@ -786,6 +912,8 @@ int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			offers[i].value = (uintptr_t)imports[i].function;
 		else if (imports[i].kind == WASM_OFFER_NUMBER)
 			offers[i].value = numbers[imports[i].number];
+		else
+			offers[i].value = imports[i].number;
 	}
 	return wasm_user_instantiate(chunk->handle, slot + slots, offers,
 				     ARRAY_SIZE(offers));

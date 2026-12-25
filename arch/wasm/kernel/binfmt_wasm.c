@@ -7,6 +7,8 @@
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/cred.h>
+#include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/highmem.h>
 #include <linux/jiffies.h>
 #include <linux/mm.h>
@@ -137,7 +139,6 @@ static int copy_args(struct linux_binprm *bprm)
 	exec->preserve_argv0 =
 		bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0;
 	exec->have_execfd = bprm->have_execfd;
-	exec->execfd = bprm->execfd;
 
 	args->argc = bprm->argc;
 	args->envc = bprm->envc;
@@ -340,11 +341,13 @@ restore:
  * successor allocates the program's memory, so -ENOMEM reaches the caller. See
  * wasm_exec_entry().
  */
-static int spawn_exec_successor(struct linux_binprm *bprm, u32 handle,
-				u32 minimum_pages, u32 maximum_pages)
+static int spawn_exec_successor(struct linux_binprm *bprm, const u32 *handles,
+				u32 nr_handles, u32 minimum_pages,
+				u32 maximum_pages)
 {
 	struct wasm_spawn_wait wait = {
-		.handle = handle,
+		.handles = handles,
+		.nr_handles = nr_handles,
 		.minimum_pages = minimum_pages,
 		.maximum_pages = maximum_pages,
 	};
@@ -372,10 +375,47 @@ static bool exec_in_place(void)
 	       atomic_read(&current->mm->mm_users) > 1;
 }
 
+/*
+ * A dynamic program names a loader, which runs in its place and gets it as an
+ * open file, AT_EXECFD. The loader maps it, with tmap(), and all it needs.
+ */
+static int load_interpreter(struct linux_binprm *bprm, const char *path)
+{
+	struct wasm_chunk_info info;
+	struct wasm_chunk *image;
+	struct file *interpreter;
+	int ret;
+
+	/* A loader has no loader, and there is one AT_EXECFD. */
+	if (bprm->executable || bprm->have_execfd)
+		return -ENOEXEC;
+	image = wasm_chunk_find(bprm->file);
+	bprm->mm->context.image = image;
+	ret = image ? 0 : wasm_read_info(bprm->file, &info);
+	if (ret)
+		return ret;
+	if (image)
+		info = *wasm_chunk_info(image);
+	if (!info.memory)
+		return -ENOEXEC;
+	bprm->mm->context.image_memory_max = info.memory_max;
+	interpreter = open_exec(path);
+	if (IS_ERR(interpreter))
+		return PTR_ERR(interpreter);
+	bprm->interpreter = interpreter;
+	bprm->have_execfd = 1;
+	/* Its set-user-ID bits count, and not the loader's. */
+	bprm->execfd_creds = 1;
+	bprm->mm->context.dynamic = true;
+	return 0;
+}
+
 static int load_wasm_binary(struct linux_binprm *bprm)
 {
+	char interpreter[BINPRM_BUF_SIZE];
 	struct thread_info *ti = current_thread_info();
 	const struct wasm_chunk_info *info;
+	u32 handles[WASM_IMAGE_CHUNKS], nr = 1;
 	struct wasm_chunk *chunk;
 	bool in_place = false;
 	u32 maximum;
@@ -383,6 +423,10 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	if (memcmp(bprm->buf, WASM_HEADER, WASM_HEADER_SIZE))
 		return -ENOEXEC;
+
+	if (wasm_read_interp(bprm->buf, sizeof(bprm->buf), interpreter,
+			     sizeof(interpreter)))
+		return load_interpreter(bprm, interpreter);
 
 	chunk = wasm_chunk_open(bprm->file);
 	if (IS_ERR(chunk)) {
@@ -397,6 +441,9 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 	}
 	info = wasm_chunk_info(chunk);
 	maximum = min(info->memory_max, user_memory_limit_pages());
+	/* A loader takes as much as any program may ask for. */
+	if (bprm->mm->context.image_memory_max)
+		maximum = min(maximum, bprm->mm->context.image_memory_max);
 	if (maximum < info->memory_min) {
 		ret = -ENOMEM;
 		goto err;
@@ -408,14 +455,18 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		goto err;
 
 	/* The page can give a successor a cached module that this worker lacks. */
-	in_place = exec_in_place() &&
-		   wasm_user_module_held(wasm_chunk_handle(chunk));
+	handles[0] = wasm_chunk_handle(chunk);
+	/* So the loader need not compile what it maps again. */
+	if (bprm->mm->context.image)
+		nr += wasm_chunk_needs(bprm->mm->context.image, handles + 1,
+				       WASM_IMAGE_CHUNKS - 1);
+	in_place = exec_in_place() && wasm_user_module_held(handles[0]);
 	if (in_place)
-		ret = wasm_user_space_new(wasm_chunk_handle(chunk),
-					  info->memory_min, maximum);
+		ret = wasm_user_space_new(handles, nr, info->memory_min,
+					  maximum);
 	else
-		ret = spawn_exec_successor(bprm, wasm_chunk_handle(chunk),
-					   info->memory_min, maximum);
+		ret = spawn_exec_successor(bprm, handles, nr, info->memory_min,
+					   maximum);
 	if (ret)
 		goto err;
 
@@ -438,11 +489,24 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	/*
 	 * begin_new_exec() settled the new credentials, and with them whether
-	 * this exec is secure: copy_args() ran too early to know.
+	 * this exec is secure, and opened AT_EXECFD's file: copy_args() ran too
+	 * early to know.
 	 */
 	current->mm->context.exec_args->secureexec = bprm->secureexec;
+	current->mm->context.exec_args->execfd = bprm->execfd;
 
 	set_binfmt(&wasm_format);
+
+	/* The process runs the program, and not its loader. */
+	if (current->mm->context.dynamic) {
+		struct file *program = fget_raw(bprm->execfd);
+
+		/* It stays the loader if someone writes to the program. */
+		if (program) {
+			replace_mm_exe_file(current->mm, program);
+			fput(program);
+		}
+	}
 
 	finalize_exec(bprm);
 

@@ -20,6 +20,9 @@ struct wasm_chunk;
 #define WASM_TABLE_SLOTS 10000000
 #define WASM_CHUNK_MAX_SIZE SZ_1G
 
+/* A program, its loader, and what that maps. */
+#define WASM_IMAGE_CHUNKS 16
+
 /* What the kernel reads from a chunk's headers. */
 struct wasm_chunk_info {
 	/* The memory and table it imports. A program must import both. */
@@ -30,6 +33,9 @@ struct wasm_chunk_info {
 };
 
 struct wasm_chunk *wasm_chunk_open(struct file *file);
+struct wasm_chunk *wasm_chunk_find(struct file *file);
+void wasm_chunk_add_need(struct wasm_chunk *image, struct wasm_chunk *chunk);
+u32 wasm_chunk_needs(struct wasm_chunk *image, u32 *handles, u32 max);
 struct wasm_chunk *wasm_chunk_open_uncached(struct file *file);
 int wasm_chunk_compile(struct wasm_chunk *chunk, struct file *file);
 struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk);
@@ -40,5 +46,7 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk);
 int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			   unsigned long data);
 int wasm_load_program(void);
+bool wasm_read_interp(void *start, u32 size, char *path, size_t path_size);
+int wasm_read_info(struct file *file, struct wasm_chunk_info *info);
 
 #endif

@@ -63,6 +63,15 @@ typedef struct {
 
 	/* What fills the function table's first slots; NULL before exec. */
 	struct wasm_chunk *program;
+	/* Whether that is the loader of a dynamic program. */
+	bool dynamic;
+	/*
+	 * If so, the cached chunk of the program that it runs, once there is
+	 * one.
+	 */
+	struct wasm_chunk *image;
+	/* The most pages of memory that program asks for, until it runs. */
+	u32 image_memory_max;
 	/* What the process has mapped into the rest. */
 	struct wasm_table table;
 } mm_context_t;
