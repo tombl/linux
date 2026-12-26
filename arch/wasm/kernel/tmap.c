@@ -517,7 +517,7 @@ int wasm_table_init(struct mm_struct *mm)
 	/* dup_mm() copied the parent's; a new mm is all zeroes. */
 	bool copied = table->log.next;
 	struct wasm_mapping *m, *child;
-	int ret = -ENOMEM;
+	int ret = 0;
 
 	init_rwsem(&table->lock);
 	mt_init_flags(&table->tree, MT_FLAGS_ALLOC_RANGE);
@@ -531,8 +531,10 @@ int wasm_table_init(struct mm_struct *mm)
 		if (m->gone)
 			continue;
 		child = kmalloc_obj(*child, GFP_KERNEL);
-		if (!child)
+		if (!child) {
+			ret = -ENOMEM;
 			goto fail;
+		}
 		*child = *m;
 		INIT_LIST_HEAD(&child->stale);
 		if (child->chunk)
