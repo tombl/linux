@@ -6,9 +6,11 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/kernel_stat.h>
 #include <linux/timekeeping.h>
 #include <linux/workqueue.h>
 #include <asm/irq.h>
+#include <asm/irq_regs.h>
 #include <asm/remote_vm.h>
 #include <asm/wasm_imports.h>
 #include <asm/param.h>
@@ -85,11 +87,34 @@ void read_persistent_clock64(struct timespec64 *ts)
 
 static DEFINE_PER_CPU(struct clock_event_device, clockevent);
 
+/*
+ * A cpu in user code takes its timer interrupt late, so that one can stand for
+ * many ticks. The tick handler charges the task for one of them. Charge it for
+ * the rest here.
+ */
+static void account_missed_ticks(struct clock_event_device *evt)
+{
+	/* The tick is due at the first multiple of its period from here. */
+	u64 tick = roundup_u64(ktime_to_ns(evt->next_event), TICK_NSEC);
+	u64 now = ktime_get_ns();
+	u64 missed;
+
+	if (is_idle_task(current) || now < tick + TICK_NSEC)
+		return;
+
+	missed = div_u64(now - tick, TICK_NSEC) * TICK_NSEC;
+	if (user_mode(get_irq_regs()))
+		account_user_time(current, missed);
+	else
+		account_system_time(current, HARDIRQ_OFFSET, missed);
+}
+
 static irqreturn_t timer_interrupt(int irq, void *dev)
 {
 	struct clock_event_device *evt = this_cpu_ptr(&clockevent);
 
 	wasm_account_user_memory();
+	account_missed_ticks(evt);
 	if (evt->event_handler)
 		evt->event_handler(evt);
 
