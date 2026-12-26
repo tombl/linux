@@ -23,7 +23,7 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->context.remote.request = NULL;
 	mm->context.remote.accepting = true;
 	mm->context.exec_args = NULL;
-	ret = wasm_table_init(mm);
+	ret = wasm_table_init(tsk, mm);
 	if (ret)
 		return ret;
 	if (mm->context.strings)

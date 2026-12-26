@@ -147,10 +147,12 @@ struct wasm_offer {
 /*
  * Instantiates a module in this worker's space, after growing the table to
  * hold table_size slots. Returns 0, -ENOENT if this worker does not hold the
- * module, -ENOEXEC or -ENOMEM.
+ * module, -ENOEXEC or -ENOMEM. The space then holds the module, and passes it
+ * on to the workers of threads made here, unless it is this thread's own.
  */
 int wasm_import(user, instantiate)(u32 handle, u32 table_size,
-				   const struct wasm_offer *offers, u32 nr);
+				   const struct wasm_offer *offers, u32 nr,
+				   bool own);
 /* Empties slots. */
 void wasm_import(user, clear)(u32 slot, u32 slots);
 /* Lets go of a module that this worker's space holds. */

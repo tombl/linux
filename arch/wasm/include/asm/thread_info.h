@@ -60,6 +60,8 @@ struct thread_info {
 	 * is fresh, that of the worker that this one got its modules from.
 	 */
 	u32 table_seq;
+	/* What only this thread has in its table, under the table's lock. */
+	struct list_head table_own;
 	/* The slot where the task's user code starts, and its argument. */
 	uintptr_t entry, entry_arg;
 	/* The result of copying active_siginfo to a handler. */
