@@ -926,6 +926,15 @@ static int fuse_copy_fill(struct fuse_copy_state *cs)
 			cs->pipebufs++;
 			cs->nr_segs++;
 		}
+	} else if (!IS_ENABLED(CONFIG_MMU)) {
+		/*
+		 * Pages are pinned so that no copy faults while the request is
+		 * locked.  Without an MMU none does, and user memory may have
+		 * no pages, so leave cs->pg unset: see fuse_copy_iter().
+		 */
+		cs->len = iov_iter_count(cs->iter);
+		if (WARN_ON_ONCE(!cs->len))
+			return -EFAULT;
 	} else {
 		size_t off;
 		err = iov_iter_get_pages2(cs->iter, &page, PAGE_SIZE, 1, &off);
@@ -940,11 +949,43 @@ static int fuse_copy_fill(struct fuse_copy_state *cs)
 	return lock_request(cs->req);
 }
 
+/*
+ * Copy to/from a userspace buffer that isn't pinned.  @val can be in any kernel
+ * object, so skip the hardened usercopy check, which pinned pages don't get
+ * either.
+ */
+static int fuse_copy_iter(struct fuse_copy_state *cs, void **val,
+			  unsigned int size)
+{
+	size_t copied;
+
+	if (!val) {
+		iov_iter_advance(cs->iter, size);
+		return 0;
+	}
+
+	if (cs->write)
+		copied = _copy_to_iter(*val, size, cs->iter);
+	else
+		copied = _copy_from_iter(*val, size, cs->iter);
+	if (copied != size)
+		return -EFAULT;
+
+	*val += size;
+	return 0;
+}
+
 /* Do as much copy to/from userspace buffer as we can */
 static int fuse_copy_do(struct fuse_copy_state *cs, void **val, unsigned *size)
 {
 	unsigned ncpy = min(*size, cs->len);
-	if (val) {
+
+	if (!cs->pg) {
+		int err = fuse_copy_iter(cs, val, ncpy);
+
+		if (err)
+			return err;
+	} else if (val) {
 		void *pgaddr = kmap_local_page(cs->pg);
 		void *buf = pgaddr + cs->offset;
 
@@ -1163,13 +1204,15 @@ static int fuse_copy_folio(struct fuse_copy_state *cs, struct folio **foliop,
 			void *mapaddr = kmap_local_folio(folio, offset);
 			void *buf = mapaddr;
 			unsigned int copy = count;
-			unsigned int bytes_copied;
+			int bytes_copied;
 
 			if (folio_test_highmem(folio) && count > PAGE_SIZE - offset_in_page(offset))
 				copy = PAGE_SIZE - offset_in_page(offset);
 
 			bytes_copied = fuse_copy_do(cs, &buf, &copy);
 			kunmap_local(mapaddr);
+			if (bytes_copied < 0)
+				return bytes_copied;
 			offset += bytes_copied;
 			count -= bytes_copied;
 		} else
@@ -1206,12 +1249,16 @@ static int fuse_copy_folios(struct fuse_copy_state *cs, unsigned nbytes,
 static int fuse_copy_one(struct fuse_copy_state *cs, void *val, unsigned size)
 {
 	while (size) {
+		int err;
+
 		if (!cs->len) {
-			int err = fuse_copy_fill(cs);
+			err = fuse_copy_fill(cs);
 			if (err)
 				return err;
 		}
-		fuse_copy_do(cs, &val, &size);
+		err = fuse_copy_do(cs, &val, &size);
+		if (err < 0)
+			return err;
 	}
 	return 0;
 }
