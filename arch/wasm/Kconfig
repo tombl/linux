@@ -84,7 +84,9 @@ config LD_IS_WASMLD
 config WASM_OPT
 	bool "Optimize the kernel image with wasm-opt"
 	depends on !DEBUG_INFO
-	default $(success,$(WASM_OPT) --version)
+	# Before version 134, wasm-opt deletes every memory barrier.
+	depends on $(success,$(WASM_OPT) --version | awk '$3 + 0 >= 134 { ok = 1 } END { exit !ok }')
+	default y
 	help
 	  Run Binaryen's optimizer over the linked kernel. The image gets a
 	  sixth smaller, and no slower.
