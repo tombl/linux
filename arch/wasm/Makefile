@@ -33,16 +33,24 @@ arch/wasm/sections.json: arch/wasm/vmlinux.wat arch/wasm/scripts/sections.pl FOR
 # -fno-strict-overflow says that the sum may wrap. No valid pointer wraps into
 # the first kilobyte of memory, and with --low-memory-unused wasm-opt relies on
 # that to move these offsets into the loads and stores.
+#
+# Before version 134, the precompute passes delete every atomic.fence, and with
+# them smp_mb(), smp_rmb() and smp_wmb(). Skip these passes until we require 134.
 WASM_OPT_FLAGS = -g -Os --low-memory-unused --optimize-added-constants-propagate \
+	--skip-pass=precompute --skip-pass=precompute-propagate \
 	--enable-threads --enable-bulk-memory --enable-bulk-memory-opt \
 	--enable-extended-const --enable-multivalue --enable-mutable-globals \
 	--enable-nontrapping-float-to-int --enable-reference-types \
 	--enable-sign-ext --enable-simd
 
 quiet_cmd_wasm_opt = WASMOPT $@
-      cmd_wasm_opt = $(WASM_OPT) $(WASM_OPT_FLAGS) -o $@ $<
+      cmd_wasm_opt = $(WASM_OPT) $(WASM_OPT_FLAGS) -o $@ $< && \
+		wasm2wat $@ --enable-all -o $(@:.o=.wat) && \
+		$(PERL) arch/wasm/scripts/check-fences.pl \
+			arch/wasm/vmlinux.wat $(@:.o=.wat)
 
-arch/wasm/vmlinux.opt.o: vmlinux.o FORCE
+arch/wasm/vmlinux.opt.o: vmlinux.o arch/wasm/vmlinux.wat \
+			 arch/wasm/scripts/check-fences.pl FORCE
 	$(call if_changed,wasm_opt)
 
 vmlinux-image-y := vmlinux.o
