@@ -32,6 +32,7 @@ int wasm_call_clone_fn(void *arg)
  */
 void wasm_deactivate_mm(struct task_struct *tsk, struct mm_struct *mm)
 {
+	wasm_table_release(tsk, mm);
 	/* Pairs with smp_rmb() in wasm_mm_shared(). */
 	smp_store_release(&task_thread_info(tsk)->released_mm, mm);
 	/* Whoever sees the wakeup must see this too. */

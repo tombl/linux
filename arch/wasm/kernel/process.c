@@ -175,6 +175,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	atomic_set(&task_thread_info(dst)->spawns_pending, 0);
 	/* It gets the modules of its parent's worker, and an empty table. */
 	task_thread_info(dst)->table_fresh = true;
+	INIT_LIST_HEAD(&task_thread_info(dst)->table_own);
 	clear_tsk_thread_flag(dst, TIF_TABLE_SYNC);
 	return 0;
 }
