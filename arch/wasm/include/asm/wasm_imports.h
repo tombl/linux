@@ -53,7 +53,7 @@ enum wasm_user_memory {
 };
 
 /* See asm/spawn.h. */
-struct wasm_spawn_wait;
+struct wasm_worker_wait;
 
 /*
  * spawn_worker never blocks: the new worker may not start until another one
@@ -78,9 +78,18 @@ struct wasm_spawn_wait;
 int wasm_import(kernel, spawn_worker)(void (*fn)(void *), void *arg,
 				      char *name, size_t name_len,
 				      enum wasm_user_memory user_memory,
-				      struct wasm_spawn_wait *wait);
+				      struct wasm_worker_wait *wait);
 
 void wasm_import(kernel, run_on_main)(void (*fn)(void *), void *arg);
+
+/* The host's name for this worker, which no later worker gets. */
+u32 wasm_import(kernel, worker_id)(void);
+/*
+ * Ends a worker from outside, whatever it is running, and completes the wait
+ * once none of its code can run any more. That can take seconds, and WebKit
+ * never ends a worker that loops in Wasm.
+ */
+void wasm_import(kernel, end_worker)(u32 worker, struct wasm_worker_wait *wait);
 
 /* Drops a module that the page holds. */
 void wasm_import(kernel, module_drop)(u32 handle);

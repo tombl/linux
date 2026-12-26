@@ -1,5 +1,6 @@
 #include <asm/smp.h>
 #include <asm/timex.h>
+#include <asm/user_mode.h>
 #include <linux/cpu.h>
 #include <linux/bitops.h>
 #include <linux/hardirq.h>
@@ -53,9 +54,9 @@ void wasm_set_timer_deadline(u64 deadline_ns)
 	__this_cpu_write(timer_deadline_ns, deadline_ns);
 }
 
-u64 wasm_get_timer_deadline(void)
+u64 wasm_get_timer_deadline(int cpu)
 {
-	return __this_cpu_read(timer_deadline_ns);
+	return READ_ONCE(*per_cpu_ptr(&timer_deadline_ns, cpu));
 }
 
 void __cpuidle arch_cpu_idle(void)
@@ -89,8 +90,10 @@ void __cpuidle arch_cpu_idle(void)
 		return;
 	}
 
+	wasm_watch_idle_cpu();
 	ret = __builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
 						  timeout_ns);
+	wasm_watch_busy_cpu();
 
 	if (ret == 2 /* timeout reached */) {
 		__this_cpu_write(timer_deadline_ns, 0);
@@ -111,8 +114,8 @@ void __cpuidle arch_cpu_idle(void)
  * Poll the deadline on every entry to the kernel from user mode. An expired
  * deadline raises TIMER_IRQ; restoring the (enabled) irq state then runs
  * hrtimer_interrupt, which expires the timer and makes the signal pending so it
- * is delivered on the way back to user space. Cooperative-only: a task that
- * never re-enters the kernel still cannot be preempted.
+ * is delivered on the way back to user space. If the task does not enter the
+ * kernel for longer, another worker polls, see user_mode.c.
  */
 void wasm_timer_check(void)
 {
@@ -211,12 +214,12 @@ trigger_irq_for_cpu(unsigned int cpu, irq_hw_number_t irq)
 }
 
 /*
- * The kernel never preempts user code, so a cpu running it takes an irq only
- * at its next kernel entry, which a compute-bound process can put off for
- * seconds. An irq that any cpu can serve goes to an idle cpu instead of a busy
- * target. With none idle, some may still be in the kernel, about to go idle or
- * to run something else, so the irq is left to the first cpu that enables irqs
- * or goes idle rather than to one that may be computing.
+ * A cpu running user code takes an irq only at its next kernel entry, or once
+ * it has ignored its tick for a while, see user_mode.c. An irq that any cpu can
+ * serve goes to an idle cpu instead of a busy target. With none idle, some may
+ * still be in the kernel, about to go idle or to run something else, so the irq
+ * is left to the first cpu that enables irqs or goes idle rather than to one
+ * that may be computing.
  */
 void wasm_irq_prefer_idle_cpu(unsigned int irq)
 {
