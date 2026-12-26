@@ -14,8 +14,8 @@
  * so that running a program again skips reading, checking and compiling it.
  * The page holds the modules, as only it outlives every worker: whoever
  * compiles a chunk for the cache also hands it to the page, which says when it
- * has it. The page then keeps it as long as anything has a reference to the
- * chunk, which the cache does and so does every process that runs it.
+ * has it. Every process that runs a chunk has a reference to it. The cache has
+ * none: it keeps chunks without any for a while, and drops the oldest of those.
  */
 
 #include <asm/chunk.h>
@@ -113,13 +113,13 @@ struct wasm_chunk {
 
 	/* The rest is for the cache. In chunks while a key finds it. */
 	struct hlist_node node;
-	/* In publishing, then lru. */
+	/* In publishing, then in lru while nothing uses it. */
 	struct list_head list;
 	struct chunk_key key;
 	/* Completed once the page holds the module, or its compile failed. */
 	struct completion done;
 	bool ready;
-	/* When it was last opened, in jiffies. */
+	/* When it was last in use, in jiffies. */
 	unsigned long used;
 	struct wasm_publish publish;
 };
@@ -130,7 +130,7 @@ static DEFINE_SPINLOCK(cache_lock);
 static DEFINE_HASHTABLE(chunks, 7);
 /* Being compiled, or on their way to the page. */
 static LIST_HEAD(publishing);
-/* Ready ones, least recently used first, and how many that is. */
+/* Those that nothing uses, longest unused first, and how many that is. */
 static LIST_HEAD(lru);
 static unsigned int entries;
 static unsigned long bytes;
@@ -517,35 +517,46 @@ struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk)
 	return chunk;
 }
 
-void wasm_chunk_put(struct wasm_chunk *chunk)
-{
-	if (!refcount_dec_and_test(&chunk->ref))
-		return;
-	if (chunk->ready)
-		wasm_kernel_module_drop(chunk->handle);
-	kfree(chunk);
-}
-
-/* Drops the cache's references to chunks that have left it. */
-static void put_chunks(struct list_head *gone)
+static void free_chunks(struct list_head *gone)
 {
 	struct wasm_chunk *chunk, *next;
 
-	list_for_each_entry_safe(chunk, next, gone, list)
-		wasm_chunk_put(chunk);
+	list_for_each_entry_safe(chunk, next, gone, list) {
+		if (chunk->ready)
+			wasm_kernel_module_drop(chunk->handle);
+		kfree(chunk);
+	}
+}
+
+static void lru_del(struct wasm_chunk *chunk)
+{
+	list_del(&chunk->list);
+	entries--;
+	bytes -= chunk->key.size;
 }
 
 static void evict(struct wasm_chunk *chunk, struct list_head *gone)
 {
 	hash_del(&chunk->node);
-	list_move_tail(&chunk->list, gone);
-	entries--;
-	bytes -= chunk->key.size;
+	lru_del(chunk);
+	list_add_tail(&chunk->list, gone);
 }
 
-/* Evicts chunks that have gone unused, and looks again while any remain. */
 static void expire_chunks(struct work_struct *work);
 static DECLARE_DELAYED_WORK(expiry, expire_chunks);
+
+/* Has expiry run when the first chunk is due, by the idle time as it is now. */
+static void schedule_expiry(void)
+{
+	unsigned long idle = secs_to_jiffies(READ_ONCE(cache_idle_secs));
+	unsigned long now = jiffies, due;
+
+	if (!idle || list_empty(&lru))
+		return;
+	due = list_first_entry(&lru, struct wasm_chunk, list)->used + idle;
+	mod_delayed_work(system_percpu_wq, &expiry,
+			 time_after(due, now) ? due - now : 0);
+}
 
 static void expire_chunks(struct work_struct *work)
 {
@@ -561,10 +572,37 @@ static void expire_chunks(struct work_struct *work)
 				break;
 			evict(chunk, &gone);
 		}
-		if (entries)
-			schedule_delayed_work(&expiry, idle / 2 + 1);
+		schedule_expiry();
 	}
-	put_chunks(&gone);
+	free_chunks(&gone);
+}
+
+/* Keeps a chunk that lost its last reference, if the cache has room for it. */
+static void lru_add(struct wasm_chunk *chunk, struct list_head *gone)
+{
+	chunk->used = jiffies;
+	list_add_tail(&chunk->list, &lru);
+	entries++;
+	bytes += chunk->key.size;
+	while (entries > READ_ONCE(cache_entries) ||
+	       bytes > READ_ONCE(cache_bytes))
+		evict(list_first_entry(&lru, struct wasm_chunk, list), gone);
+	schedule_expiry();
+}
+
+void wasm_chunk_put(struct wasm_chunk *chunk)
+{
+	unsigned long flags;
+	LIST_HEAD(gone);
+
+	if (!refcount_dec_and_lock_irqsave(&chunk->ref, &cache_lock, &flags))
+		return;
+	if (hash_hashed(&chunk->node))
+		lru_add(chunk, &gone);
+	else
+		list_add(&chunk->list, &gone);
+	spin_unlock_irqrestore(&cache_lock, flags);
+	free_chunks(&gone);
 }
 
 /* The page holds one or more of the chunks in publishing. */
@@ -578,24 +616,25 @@ static irqreturn_t publish_interrupt(int irq, void *dev_id)
 			if (!smp_load_acquire(&chunk->publish.published))
 				continue;
 			chunk->ready = true;
-			chunk->used = jiffies;
-			list_move_tail(&chunk->list, &lru);
-			entries++;
-			bytes += chunk->key.size;
+			list_del(&chunk->list);
 			complete_all(&chunk->done);
+			if (refcount_dec_and_test(&chunk->ref))
+				lru_add(chunk, &gone);
 		}
-		list_for_each_entry_safe(chunk, next, &lru, list) {
-			if (entries <= READ_ONCE(cache_entries) &&
-			    bytes <= READ_ONCE(cache_bytes))
-				break;
-			evict(chunk, &gone);
-		}
-		if (entries && cache_idle_secs)
-			schedule_delayed_work(&expiry,
-					      secs_to_jiffies(cache_idle_secs) / 2 + 1);
 	}
-	put_chunks(&gone);
+	free_chunks(&gone);
 	return IRQ_HANDLED;
+}
+
+/* Like wasm_chunk_get(), for one from the cache, which nothing may use yet. */
+static struct wasm_chunk *cache_get(struct wasm_chunk *chunk)
+{
+	lockdep_assert_held(&cache_lock);
+	if (!refcount_inc_not_zero(&chunk->ref)) {
+		lru_del(chunk);
+		refcount_set(&chunk->ref, 1);
+	}
+	return chunk;
 }
 
 /*
@@ -612,16 +651,14 @@ static struct wasm_chunk *find_or_add(struct wasm_chunk *fresh, bool *added)
 		hash_for_each_possible(chunks, chunk, node, hash) {
 			if (memcmp(&chunk->key, &fresh->key, sizeof(chunk->key)))
 				continue;
-			wasm_chunk_get(chunk);
+			cache_get(chunk);
 			/* Also if the compile that it waits for fails. */
 			cache_hits++;
 			if (!chunk->ready)
 				goto wait;
-			chunk->used = jiffies;
-			list_move_tail(&chunk->list, &lru);
 			return chunk;
 		}
-		/* The cache's. */
+		/* For publishing. */
 		wasm_chunk_get(fresh);
 		fresh->publish.irq = publish_irq;
 		hash_add(chunks, &fresh->node, hash);
