@@ -36,6 +36,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/stat.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 /* What the binary format calls types, and the ways to make them. */
@@ -169,6 +170,15 @@ static const struct {
 	  { wasm_copy_active_siginfo }, 1, TYPE_I32 },
 };
 
+static ssize_t read_source(const struct wasm_chunk_source *source, void *buffer,
+			   size_t count, loff_t *pos)
+{
+	if (source->file)
+		return kernel_read(source->file, buffer, count, pos);
+	return memory_read_from_buffer(buffer, count, pos, source->memory,
+				       source->size);
+}
+
 /*
  * Reads the parts of a chunk that the kernel has to know: that instantiating
  * it does nothing but fill table slots, and that all it imports is on offer.
@@ -176,7 +186,7 @@ static const struct {
  * code itself is the engine's job.
  */
 struct reader {
-	struct file *file;
+	const struct wasm_chunk_source *source;
 	u32 pos, end;
 	/* A window of the chunk, at start. */
 	u8 *window;
@@ -203,7 +213,7 @@ static u8 read_byte(struct reader *r)
 		return 0;
 	if (r->pos < r->start || r->pos - r->start >= r->len) {
 		loff_t pos = r->pos;
-		ssize_t n = kernel_read(r->file, r->window, WINDOW_SIZE, &pos);
+		ssize_t n = read_source(r->source, r->window, WINDOW_SIZE, &pos);
 
 		if (n <= 0) {
 			r->err = n ?: -ENOEXEC;
@@ -404,11 +414,12 @@ static bool check_import(struct reader *r, u32 types, u32 types_end,
 			    imports[i].result);
 }
 
-static int check_chunk(struct file *file, u32 file_size,
+static int check_chunk(const struct wasm_chunk_source *source,
 		       struct wasm_chunk_info *info)
 {
 	u8 *window __free(kfree) = kmalloc(WINDOW_SIZE, GFP_KERNEL);
-	struct reader r = { .file = file, .end = file_size, .window = window };
+	struct reader r = { .source = source, .end = source->size,
+			    .window = window };
 	u32 types = 0, types_end = 0;
 
 	if (!window)
@@ -417,7 +428,7 @@ static int check_chunk(struct file *file, u32 file_size,
 		if (read_byte(&r) != WASM_HEADER[i])
 			return r.err ?: -ENOEXEC;
 	}
-	while (r.pos < file_size) {
+	while (r.pos < source->size) {
 		u8 id = read_byte(&r);
 		u64 size = read_leb(&r);
 		u32 start = r.pos, end;
@@ -458,17 +469,19 @@ static int check_chunk(struct file *file, u32 file_size,
 		if (r.err)
 			return r.err;
 		r.pos = end;
-		r.end = file_size;
+		r.end = source->size;
 	}
 	return 0;
 }
 
-/* The most bytes of a file to copy at once on their way to the host. */
+/* The most bytes to copy at once on their way to the host. */
 #define COMPILE_BYTES SZ_256K
 
-static int compile(struct wasm_chunk *chunk, struct file *file, u32 size,
+static int compile(struct wasm_chunk *chunk,
+		   const struct wasm_chunk_source *source,
 		   struct wasm_publish *publish)
 {
+	u32 size = source->size;
 	void *buffer __free(kfree) = kmalloc(min_t(u32, size, COMPILE_BYTES),
 					     GFP_KERNEL);
 	loff_t pos = 0;
@@ -478,7 +491,7 @@ static int compile(struct wasm_chunk *chunk, struct file *file, u32 size,
 		return -ENOMEM;
 	while (!ret && pos < size) {
 		u32 offset = pos;
-		ssize_t n = kernel_read(file, buffer,
+		ssize_t n = read_source(source, buffer,
 					min_t(u32, size - offset, COMPILE_BYTES),
 					&pos);
 
@@ -693,6 +706,7 @@ wait:
 struct wasm_chunk *wasm_chunk_open(struct file *file)
 {
 	struct wasm_chunk *chunk, *found;
+	struct wasm_chunk_source source;
 	bool added = false;
 	struct kstat stat;
 	int ret;
@@ -724,9 +738,10 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 		}
 	}
 
+	source = (struct wasm_chunk_source){ .file = file, .size = stat.size };
 	chunk->handle = atomic_inc_return(&last_handle);
-	ret = check_chunk(file, stat.size, &chunk->info) ?:
-	      compile(chunk, file, stat.size, added ? &chunk->publish : NULL);
+	ret = check_chunk(&source, &chunk->info) ?:
+	      compile(chunk, &source, added ? &chunk->publish : NULL);
 	if (!ret)
 		return chunk;
 	if (added) {
@@ -741,8 +756,9 @@ struct wasm_chunk *wasm_chunk_open(struct file *file)
 	return ERR_PTR(ret);
 }
 
-/* Returns the chunk that a file holds, like wasm_chunk_open(), but uncached. */
-struct wasm_chunk *wasm_chunk_open_uncached(struct file *file)
+/* Returns the chunk in source, like wasm_chunk_open(), but uncached. */
+struct wasm_chunk *
+wasm_chunk_open_uncached(const struct wasm_chunk_source *source)
 {
 	struct wasm_chunk *chunk = kzalloc_obj(*chunk, GFP_KERNEL);
 	int ret;
@@ -751,8 +767,8 @@ struct wasm_chunk *wasm_chunk_open_uncached(struct file *file)
 		return ERR_PTR(-ENOMEM);
 	refcount_set(&chunk->ref, 1);
 	chunk->handle = atomic_inc_return(&last_handle);
-	ret = check_chunk(file, i_size_read(file_inode(file)), &chunk->info) ?:
-	      wasm_chunk_compile(chunk, file);
+	ret = check_chunk(source, &chunk->info) ?:
+	      wasm_chunk_compile(chunk, source);
 	if (ret) {
 		wasm_chunk_put(chunk);
 		return ERR_PTR(ret);
@@ -764,9 +780,10 @@ struct wasm_chunk *wasm_chunk_open_uncached(struct file *file)
  * Has this worker hold the module of a chunk again that is not cached, until it
  * compiles another.
  */
-int wasm_chunk_compile(struct wasm_chunk *chunk, struct file *file)
+int wasm_chunk_compile(struct wasm_chunk *chunk,
+		       const struct wasm_chunk_source *source)
 {
-	return compile(chunk, file, i_size_read(file_inode(file)), NULL);
+	return compile(chunk, source, NULL);
 }
 
 static int __init chunk_cache_init(void)

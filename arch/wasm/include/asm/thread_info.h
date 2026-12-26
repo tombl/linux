@@ -56,8 +56,8 @@ struct thread_info {
 	/* This worker's table is still empty; see kernel/tmap.c. */
 	bool table_fresh;
 	/*
-	 * How much of the mm's log this worker's table has, or, while it is
-	 * fresh, how much of it this worker got the modules of.
+	 * The table's seq when this worker's table last caught up, or, while it
+	 * is fresh, that of the worker that this one got its modules from.
 	 */
 	u32 table_seq;
 	/* The slot where the task's user code starts, and its argument. */

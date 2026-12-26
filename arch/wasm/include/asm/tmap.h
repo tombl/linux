@@ -14,11 +14,13 @@ struct wasm_table {
 	struct rw_semaphore lock;
 	/* The mappings, by slot. */
 	struct maple_tree tree;
-	/* The mappings, and the ranges emptied since, in order of seq. */
-	struct list_head log;
-	/* Those of the log that threads which are behind still need. */
-	struct list_head stale;
-	/* The last entry's seq. */
+	/* The same, in the order they were made. */
+	struct list_head mapped;
+	/* Those that some thread may still have, in the order they went. */
+	struct list_head unmapped;
+	/* Those of mapped with a copy, which some thread may still need. */
+	struct list_head copies;
+	/* Counts what was mapped and unmapped. */
 	u32 seq;
 };
 

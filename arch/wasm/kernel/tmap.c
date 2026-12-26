@@ -37,15 +37,19 @@
 
 /* How long tmap() waits for a computing thread before it says so. */
 #define SYNC_WARN (10 * HZ)
-/* The most bytes of a chunk to copy at once. */
+/*
+ * The most bytes of a chunk to copy at once. A copy of no more than this is in
+ * memory, as a file would take whole pages for it.
+ */
 #define COPY_BYTES SZ_64K
 
 struct wasm_mapping {
-	/* In the table's log. */
+	/* In the table's mapped list, then in its unmapped one. */
 	struct list_head node;
-	/* In the table's stale list, or empty. */
-	struct list_head stale;
-	u32 seq;
+	/* In the table's copies, or empty. */
+	struct list_head copies;
+	/* The table's seq with this change. */
+	u32 mapped_seq, unmapped_seq;
 	u32 slot, slots;
 	unsigned long data;
 	/* NULL for a reservation. */
@@ -56,17 +60,25 @@ struct wasm_mapping {
 	 * run, so they compile their own. A new thread gets the modules of the
 	 * thread that made it.
 	 */
-	struct file *copy;
-	/* It was unmapped, which threads that had it have yet to see. */
-	bool gone;
+	struct wasm_chunk_source copy;
+	/* For prune(). */
+	bool needed;
 };
+
+static void free_copy(struct wasm_mapping *m)
+{
+	list_del_init(&m->copies);
+	if (m->copy.file)
+		fput(m->copy.file);
+	kfree(m->copy.memory);
+	m->copy = (struct wasm_chunk_source){};
+}
 
 static void free_mapping(struct wasm_mapping *m)
 {
 	if (m->chunk)
 		wasm_chunk_put(m->chunk);
-	if (m->copy)
-		fput(m->copy);
+	free_copy(m);
 	kfree(m);
 }
 
@@ -77,21 +89,17 @@ static void undo(struct wasm_mapping *m)
 	wasm_user_module_drop(wasm_chunk_handle(m->chunk));
 }
 
-/* Makes or undoes a mapping in this thread's table. */
+/* Makes a mapping in this thread's table. */
 static int apply(struct wasm_mapping *m)
 {
 	int ret;
 
 	if (!m->chunk)
 		return 0;
-	if (m->gone) {
-		undo(m);
-		return 0;
-	}
 	ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data);
-	if (ret != -ENOENT || WARN_ON_ONCE(!m->copy))
+	if (ret != -ENOENT || WARN_ON_ONCE(!m->copy.size))
 		return ret;
-	ret = wasm_chunk_compile(m->chunk, m->copy);
+	ret = wasm_chunk_compile(m->chunk, &m->copy);
 	return ret ?: wasm_chunk_instantiate(m->chunk, m->slot, m->slots,
 					     m->data);
 }
@@ -102,7 +110,7 @@ static int sync_locked(struct wasm_table *table)
 	struct wasm_mapping *m;
 	int ret = 0;
 
-	/* Before the log is read: a later entry sets it again. */
+	/* Before the lists are read: a later change sets it again. */
 	clear_thread_flag(TIF_TABLE_SYNC);
 	smp_mb__after_atomic();
 
@@ -114,13 +122,19 @@ static int sync_locked(struct wasm_table *table)
 		if (ret)
 			goto fail;
 	}
+	/* These go first, as others may have their slots by now. */
+	list_for_each_entry_reverse(m, &table->unmapped, node) {
+		if (m->unmapped_seq <= ti->table_seq)
+			break;
+		undo(m);
+	}
 	/* Find the first that is new here, from the end. */
-	m = list_entry(&table->log, struct wasm_mapping, node);
-	list_for_each_entry_continue_reverse(m, &table->log, node) {
-		if (!ti->table_fresh && m->seq <= ti->table_seq)
+	m = list_entry(&table->mapped, struct wasm_mapping, node);
+	list_for_each_entry_continue_reverse(m, &table->mapped, node) {
+		if (!ti->table_fresh && m->mapped_seq <= ti->table_seq)
 			break;
 	}
-	list_for_each_entry_continue(m, &table->log, node) {
+	list_for_each_entry_continue(m, &table->mapped, node) {
 		ret = apply(m);
 		if (ret)
 			goto fail;
@@ -155,33 +169,64 @@ int wasm_table_sync(void)
 	return ret;
 }
 
-static void append(struct wasm_table *table, struct wasm_mapping *m)
+/* An io_uring worker, say, uses the mm but never runs user code. */
+static bool has_table(struct task_struct *task)
 {
-	m->seq = ++table->seq;
-	list_add_tail(&m->node, &table->log);
-	if ((m->gone || m->copy) && list_empty(&m->stale))
-		list_add_tail(&m->stale, &table->stale);
+	return !(task->flags & (PF_KTHREAD | PF_USER_WORKER));
 }
 
-/* Lets go of what only threads that have yet to see seq still need. */
-static void prune(struct wasm_table *table, u32 seq)
+/*
+ * Frees what no thread needs any more: the copies of what all of them have
+ * mapped, and what was unmapped and none of them still has. One that has seen
+ * neither change needs nothing of the latter, however long it sleeps.
+ */
+static void prune(struct mm_struct *mm)
 {
+	struct wasm_table *table = &mm->context.table;
+	int users = atomic_read(&mm->mm_users), found = 0;
+	struct task_struct *group, *task;
 	struct wasm_mapping *m, *next;
+	u32 oldest = U32_MAX, seq;
 
-	if (list_empty(&table->stale) || !down_write_trylock(&table->lock))
+	if (list_empty(&table->copies) && list_empty(&table->unmapped))
 		return;
-	list_for_each_entry_safe(m, next, &table->stale, stale) {
-		if (m->seq > seq)
+	/* No thread is halfway through catching up while this has the lock. */
+	if (!down_write_trylock(&table->lock))
+		return;
+	list_for_each_entry(m, &table->unmapped, node)
+		m->needed = false;
+	rcu_read_lock();
+	for_each_process_thread(group, task) {
+		if (READ_ONCE(task->mm) != mm)
 			continue;
-		list_del_init(&m->stale);
-		if (m->gone) {
-			list_del(&m->node);
-			free_mapping(m);
-		} else {
-			fput(m->copy);
-			m->copy = NULL;
+		found++;
+		if (!has_table(task))
+			continue;
+		seq = READ_ONCE(task_thread_info(task)->table_seq);
+		oldest = min(oldest, seq);
+		list_for_each_entry_reverse(m, &table->unmapped, node) {
+			if (m->unmapped_seq <= seq)
+				break;
+			if (m->mapped_seq <= seq)
+				m->needed = true;
 		}
 	}
+	rcu_read_unlock();
+	/* There may be a thread that is only being made. */
+	if (found < users)
+		goto unlock;
+	list_for_each_entry_safe(m, next, &table->copies, copies) {
+		if (m->mapped_seq > oldest)
+			break;
+		free_copy(m);
+	}
+	list_for_each_entry_safe(m, next, &table->unmapped, node) {
+		if (m->needed)
+			continue;
+		list_del(&m->node);
+		free_mapping(m);
+	}
+unlock:
 	up_write(&table->lock);
 }
 
@@ -196,23 +241,16 @@ static bool may_run_user_code(struct task_struct *task)
 
 /*
  * One look at the other threads that run user code in this mm. Returns one
- * that may still run on its old table, and sets seq to what all have seen, or
- * 0 if there may be a thread that is only being made.
+ * that may still run on its old table.
  */
-static struct task_struct *busy_thread(struct mm_struct *mm, bool flag,
-				       u32 *seq)
+static struct task_struct *busy_thread(struct mm_struct *mm, bool flag)
 {
 	struct task_struct *group, *task, *busy = NULL;
-	int users = atomic_read(&mm->mm_users), found = 0;
 
-	*seq = current_thread_info()->table_seq;
 	rcu_read_lock();
 	for_each_process_thread(group, task) {
-		if (READ_ONCE(task->mm) != mm)
-			continue;
-		found++;
-		/* An io_uring worker, say, never runs user code. */
-		if (task == current || (task->flags & (PF_KTHREAD | PF_USER_WORKER)))
+		if (READ_ONCE(task->mm) != mm || task == current ||
+		    !has_table(task))
 			continue;
 		if (flag)
 			set_tsk_thread_flag(task, TIF_TABLE_SYNC);
@@ -221,11 +259,8 @@ static struct task_struct *busy_thread(struct mm_struct *mm, bool flag,
 		if (!busy && may_run_user_code(task) &&
 		    test_tsk_thread_flag(task, TIF_TABLE_SYNC))
 			busy = get_task_struct(task);
-		*seq = min(*seq, READ_ONCE(task_thread_info(task)->table_seq));
 	}
 	rcu_read_unlock();
-	if (found < users)
-		*seq = 0;
 	return busy;
 }
 
@@ -242,14 +277,9 @@ static void sync_others(bool wait)
 	bool warned = false;
 	bool flag = true;
 	ktime_t delay;
-	u32 seq;
 
-	if (atomic_read(&mm->mm_users) == 1) {
-		prune(&mm->context.table, current_thread_info()->table_seq);
-		return;
-	}
-	for (;;) {
-		busy = busy_thread(mm, flag, &seq);
+	while (atomic_read(&mm->mm_users) > 1) {
+		busy = busy_thread(mm, flag);
 		flag = false;
 		if (!busy)
 			break;
@@ -272,7 +302,7 @@ static void sync_others(bool wait)
 		schedule_hrtimeout_range(&delay, delay, HRTIMER_MODE_REL);
 		us = min(us * 2, 2000u);
 	}
-	prune(&mm->context.table, seq);
+	prune(mm);
 }
 
 /*
@@ -293,13 +323,15 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 	mt_for_each(&table->tree, m, index, last) {
 		mtree_erase(&table->tree, m->slot);
 		list_del(&m->node);
-		m->gone = true;
+		if (!m->chunk) {
+			free_mapping(m);
+			continue;
+		}
 		/* A thread that has not seen it yet never will. */
-		if (m->copy)
-			fput(m->copy);
-		m->copy = NULL;
-		append(table, m);
-		apply(m);
+		free_copy(m);
+		m->unmapped_seq = ++table->seq;
+		list_add_tail(&m->node, &table->unmapped);
+		undo(m);
 	}
 	WRITE_ONCE(current_thread_info()->table_seq, table->seq);
 	return 0;
@@ -336,35 +368,44 @@ static int place_locked(struct wasm_table *table, struct wasm_mapping *m,
 
 /*
  * Copies the chunk that args describe, from the file that they name or from
- * memory, to a file of the kernel's own.
+ * the program's memory. The caller frees the copy, also if this fails.
  */
-static struct file *copy_chunk(const struct tmap_args *args, struct file *file)
+static int copy_chunk(const struct tmap_args *args, struct file *file,
+		      struct wasm_chunk_source *copy)
 {
 	const char __user *bytes = u64_to_user_ptr(args->offset);
-	struct file *copy __free(fput) = NULL;
 	void *buffer __free(kfree) = NULL;
-	loff_t from = args->offset, to = 0;
+	loff_t from = args->offset, pos = 0;
 	ssize_t n;
 
 	buffer = kmalloc(min(args->length, COPY_BYTES), GFP_KERNEL);
 	if (!buffer)
-		return ERR_PTR(-ENOMEM);
-	copy = shmem_kernel_file_setup("tmap", 0, EMPTY_VMA_FLAGS);
-	if (IS_ERR(copy))
-		return no_free_ptr(copy);
-	while (to < args->length) {
-		n = min(args->length - to, COPY_BYTES);
-		if (file)
-			n = kernel_read(file, buffer, n, &from);
-		else if (copy_from_user(buffer, bytes + to, n))
-			n = -EFAULT;
-		if (n <= 0)
-			return ERR_PTR(n ?: -ENOEXEC);
-		n = kernel_write(copy, buffer, n, &to);
-		if (n < 0)
-			return ERR_PTR(n);
+		return -ENOMEM;
+	if (args->length > COPY_BYTES) {
+		struct file *whole = shmem_kernel_file_setup("tmap", 0,
+							     EMPTY_VMA_FLAGS);
+
+		if (IS_ERR(whole))
+			return PTR_ERR(whole);
+		copy->file = whole;
 	}
-	return no_free_ptr(copy);
+	while (copy->size < args->length) {
+		void *to = copy->file ? buffer : buffer + copy->size;
+
+		n = min(args->length - copy->size, COPY_BYTES);
+		if (file)
+			n = kernel_read(file, to, n, &from);
+		else if (copy_from_user(to, bytes + copy->size, n))
+			n = -EFAULT;
+		if (n > 0 && copy->file)
+			n = kernel_write(copy->file, buffer, n, &pos);
+		if (n <= 0)
+			return n ?: -ENOEXEC;
+		copy->size += n;
+	}
+	if (!copy->file)
+		copy->memory = no_free_ptr(buffer);
+	return 0;
 }
 
 /* Checks whether a file may be mapped as code, as mmap() would. */
@@ -384,7 +425,6 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 {
 	struct file *file __free(fput) = NULL;
 	struct wasm_chunk *chunk;
-	struct file *copy;
 	int ret;
 
 	if (args->length > WASM_CHUNK_MAX_SIZE)
@@ -403,14 +443,10 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 		ret = security_mmap_file(NULL, PROT_READ | PROT_EXEC,
 					 MAP_PRIVATE | MAP_ANONYMOUS);
 	}
+	ret = ret ?: copy_chunk(args, file, &m->copy);
 	if (ret)
 		return ret;
-
-	copy = copy_chunk(args, file);
-	if (IS_ERR(copy))
-		return PTR_ERR(copy);
-	m->copy = copy;
-	chunk = wasm_chunk_open_uncached(copy);
+	chunk = wasm_chunk_open_uncached(&m->copy);
 	if (IS_ERR(chunk))
 		return PTR_ERR(chunk);
 	m->chunk = chunk;
@@ -450,7 +486,7 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	m = kzalloc_obj(*m, GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
-	INIT_LIST_HEAD(&m->stale);
+	INIT_LIST_HEAD(&m->copies);
 	m->data = args.data;
 	if (!(args.flags & TMAP_RESERVE)) {
 		ret = get_chunk(&args, m);
@@ -472,7 +508,10 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 		}
 	}
 	if (!ret) {
-		append(table, m);
+		m->mapped_seq = ++table->seq;
+		list_add_tail(&m->node, &table->mapped);
+		if (m->copy.size)
+			list_add_tail(&m->copies, &table->copies);
 		WRITE_ONCE(current_thread_info()->table_seq, table->seq);
 		ret = m->slot;
 	}
@@ -515,32 +554,31 @@ int wasm_table_init(struct mm_struct *mm)
 {
 	struct wasm_table *table = &mm->context.table;
 	/* dup_mm() copied the parent's; a new mm is all zeroes. */
-	bool copied = table->log.next;
+	bool copied = table->mapped.next;
 	struct wasm_mapping *m, *child;
 	int ret = 0;
 
 	init_rwsem(&table->lock);
 	mt_init_flags(&table->tree, MT_FLAGS_ALLOC_RANGE);
-	INIT_LIST_HEAD(&table->log);
-	INIT_LIST_HEAD(&table->stale);
+	INIT_LIST_HEAD(&table->mapped);
+	INIT_LIST_HEAD(&table->unmapped);
+	INIT_LIST_HEAD(&table->copies);
 	if (!copied)
 		return 0;
 
 	/* The parent is alone in its mm, so its mappings stand still. */
-	list_for_each_entry(m, &current->mm->context.table.log, node) {
-		if (m->gone)
-			continue;
+	list_for_each_entry(m, &current->mm->context.table.mapped, node) {
 		child = kmalloc_obj(*child, GFP_KERNEL);
 		if (!child) {
 			ret = -ENOMEM;
 			goto fail;
 		}
 		*child = *m;
-		INIT_LIST_HEAD(&child->stale);
+		INIT_LIST_HEAD(&child->copies);
 		if (child->chunk)
 			wasm_chunk_get(child->chunk);
 		/* The child gets every module from its parent's worker. */
-		child->copy = NULL;
+		child->copy = (struct wasm_chunk_source){};
 		ret = mtree_insert_range(&table->tree, child->slot,
 					 child->slot + child->slots - 1, child,
 					 GFP_KERNEL);
@@ -548,7 +586,7 @@ int wasm_table_init(struct mm_struct *mm)
 			free_mapping(child);
 			goto fail;
 		}
-		list_add_tail(&child->node, &table->log);
+		list_add_tail(&child->node, &table->mapped);
 	}
 	return 0;
 fail:
@@ -561,9 +599,9 @@ void wasm_table_destroy(struct mm_struct *mm)
 	struct wasm_table *table = &mm->context.table;
 	struct wasm_mapping *m, *next;
 
-	list_for_each_entry_safe(m, next, &table->log, node)
+	list_splice_init(&table->unmapped, &table->mapped);
+	list_for_each_entry_safe(m, next, &table->mapped, node)
 		free_mapping(m);
-	INIT_LIST_HEAD(&table->log);
-	INIT_LIST_HEAD(&table->stale);
+	INIT_LIST_HEAD(&table->mapped);
 	mtree_destroy(&table->tree);
 }

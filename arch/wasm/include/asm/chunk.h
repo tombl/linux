@@ -29,9 +29,18 @@ struct wasm_chunk_info {
 	u32 table_min;
 };
 
+/* Where to read a chunk: in file, or if that is NULL, in memory. */
+struct wasm_chunk_source {
+	struct file *file;
+	void *memory;
+	u32 size;
+};
+
 struct wasm_chunk *wasm_chunk_open(struct file *file);
-struct wasm_chunk *wasm_chunk_open_uncached(struct file *file);
-int wasm_chunk_compile(struct wasm_chunk *chunk, struct file *file);
+struct wasm_chunk *
+wasm_chunk_open_uncached(const struct wasm_chunk_source *source);
+int wasm_chunk_compile(struct wasm_chunk *chunk,
+		       const struct wasm_chunk_source *source);
 struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk);
 void wasm_chunk_put(struct wasm_chunk *chunk);
 u32 wasm_chunk_handle(const struct wasm_chunk *chunk);
