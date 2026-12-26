@@ -7,12 +7,15 @@
 #include <linux/list.h>
 #include <linux/types.h>
 
+struct task_struct;
+
 /*
- * A spawn whose result comes from the new worker. From that worker, the host
- * stores status (1 on success, or a negative errno), then raises irq. The
- * layout of the fields up to done is part of the spawn_worker import ABI.
+ * A wait for the host to start or end a worker. The host stores status (1 on
+ * success, or a negative errno), then raises irq: from the new worker for
+ * spawn_worker(), and once the old one is gone for end_worker(). The layout of
+ * the fields up to done is part of the ABI of both imports.
  */
-struct wasm_spawn_wait {
+struct wasm_worker_wait {
 	s32 status;
 	u32 irq;
 	/*
@@ -25,12 +28,16 @@ struct wasm_spawn_wait {
 	u32 maximum_pages;
 	struct completion done;
 	struct list_head node;
+	/* If set, nobody waits: the result drops this reference and the wait. */
+	struct task_struct *task;
 };
 
 void wasm_wait_for_spawns(void);
 
+void wasm_start_worker_wait(struct wasm_worker_wait *wait);
+void wasm_finish_worker_wait(struct wasm_worker_wait *wait);
 int wasm_spawn_worker_wait(void (*fn)(void *), void *arg, char *name,
 			   size_t name_len, enum wasm_user_memory user_memory,
-			   struct wasm_spawn_wait *wait);
+			   struct wasm_worker_wait *wait);
 
 #endif
