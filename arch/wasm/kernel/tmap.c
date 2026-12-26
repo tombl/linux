@@ -89,9 +89,11 @@ static void undo(struct wasm_table *table, struct wasm_mapping *m)
 
 	wasm_user_clear(m->slot, m->slots);
 	/* The same file may be mapped twice, by way of the cache. */
-	list_for_each_entry(other, &table->mapped, node) {
-		if (other->chunk == m->chunk)
-			return;
+	if (wasm_chunk_is_cached(m->chunk)) {
+		list_for_each_entry(other, &table->mapped, node) {
+			if (other->chunk == m->chunk)
+				return;
+		}
 	}
 	wasm_user_module_drop(wasm_chunk_handle(m->chunk));
 }

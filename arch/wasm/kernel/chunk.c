@@ -939,6 +939,12 @@ u32 wasm_chunk_handle(const struct wasm_chunk *chunk)
 	return chunk->handle;
 }
 
+/* Whether others that open the same file get the same chunk. */
+bool wasm_chunk_is_cached(const struct wasm_chunk *chunk)
+{
+	return !hlist_unhashed(&chunk->node);
+}
+
 const struct wasm_chunk_info *wasm_chunk_info(const struct wasm_chunk *chunk)
 {
 	return &chunk->info;
