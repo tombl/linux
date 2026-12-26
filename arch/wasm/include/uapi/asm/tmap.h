@@ -41,5 +41,15 @@ struct tmap_args {
  * the new slots after its next system call.
  */
 #define TMAP_NOWAIT	4
+/*
+ * For the calling thread only, which has to be the one to unmap it. In every
+ * other thread the slots are empty, but taken: tunmap() and TMAP_FIXED fail
+ * there with EPERM. They are free again once the thread exits. A clone() has
+ * the chunk too, unless it shares the memory.
+ *
+ * Neither call waits for other threads then. If the chunk replaces one that all
+ * threads have, that one goes as with TMAP_NOWAIT. Not with TMAP_RESERVE.
+ */
+#define TMAP_THREAD	8
 
 #endif

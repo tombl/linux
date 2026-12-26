@@ -15,6 +15,10 @@
  * until no thread can still run on its old table. That needs no message to a
  * busy worker, and no cooperation from it beyond its next system call: a
  * thread that is in the kernel has the flag to meet on its way out.
+ *
+ * A mapping with TMAP_THREAD is in the table of the thread that made it, and in
+ * no other. It takes its slots in all of them, so that a slot never means two
+ * things, but it is on none of the lists that the others catch up from.
  */
 
 #include <asm/chunk.h>
@@ -44,8 +48,13 @@
 #define COPY_BYTES SZ_64K
 
 struct wasm_mapping {
-	/* In the table's mapped list, then in its unmapped one. */
+	/*
+	 * In the table's mapped list, then in its unmapped one, or in its
+	 * owner's table_own.
+	 */
 	struct list_head node;
+	/* The thread that has it, or NULL if all of them do. */
+	struct task_struct *owner;
 	/* In the table's copies, or empty. */
 	struct list_head copies;
 	/* The table's seq with this change. */
@@ -58,7 +67,7 @@ struct wasm_mapping {
 	 * A copy of the chunk, which nothing can change, for threads that
 	 * existed when it was mapped: they cannot receive a module while they
 	 * run, so they compile their own. A new thread gets the modules of the
-	 * thread that made it.
+	 * thread that made it. With an owner, this goes once that has mapped it.
 	 */
 	struct wasm_chunk_source copy;
 	/* For prune(). */
@@ -105,12 +114,13 @@ static int apply(struct wasm_mapping *m)
 
 	if (!m->chunk)
 		return 0;
-	ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data);
+	ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data,
+				     m->owner);
 	if (ret != -ENOENT || WARN_ON_ONCE(!m->copy.size))
 		return ret;
 	ret = wasm_chunk_compile(m->chunk, &m->copy);
 	return ret ?: wasm_chunk_instantiate(m->chunk, m->slot, m->slots,
-					     m->data);
+					     m->data, m->owner);
 }
 
 static int sync_locked(struct wasm_table *table)
@@ -147,6 +157,14 @@ static int sync_locked(struct wasm_table *table)
 		ret = apply(m);
 		if (ret)
 			goto fail;
+	}
+	if (ti->table_fresh) {
+		/* A copying clone starts with its parent's. */
+		list_for_each_entry(m, &ti->table_own, node) {
+			ret = apply(m);
+			if (ret)
+				goto fail;
+		}
 	}
 	ti->table_fresh = false;
 	WRITE_ONCE(ti->table_seq, table->seq);
@@ -327,12 +345,19 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 	mt_for_each(&table->tree, m, index, last) {
 		if (m->slot < slot || m->slot + m->slots - 1 > last)
 			return -EINVAL;
+		if (m->owner && m->owner != current)
+			return -EPERM;
 	}
 	index = slot;
 	mt_for_each(&table->tree, m, index, last) {
 		mtree_erase(&table->tree, m->slot);
 		list_del(&m->node);
 		if (!m->chunk) {
+			free_mapping(m);
+			continue;
+		}
+		if (m->owner) {
+			undo(table, m);
 			free_mapping(m);
 			continue;
 		}
@@ -488,8 +513,11 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 	if (ret)
 		return ret;
 
-	/* Other threads would need a copy; see wasm_mapping. */
-	if (file && !args->offset &&
+	/*
+	 * Other threads would need a copy; see wasm_mapping. The cache is not
+	 * for a thread's own chunks, as all that start later get it.
+	 */
+	if (file && !m->owner && !args->offset &&
 	    args->length == i_size_read(file_inode(file)) &&
 	    atomic_read(&current->mm->mm_users) == 1)
 		chunk = get_cached(file);
@@ -507,13 +535,52 @@ static int get_chunk(const struct tmap_args *args, struct wasm_mapping *m)
 	return 0;
 }
 
+/* Makes a mapping that has its slots, for all threads. */
+static int map_locked(struct wasm_table *table, struct wasm_mapping *m)
+{
+	int ret = apply(m);
+
+	if (ret) {
+		mtree_erase(&table->tree, m->slot);
+		undo(table, m);
+		return ret;
+	}
+	m->mapped_seq = ++table->seq;
+	list_add_tail(&m->node, &table->mapped);
+	if (m->copy.size)
+		list_add_tail(&m->copies, &table->copies);
+	WRITE_ONCE(current_thread_info()->table_seq, table->seq);
+	return 0;
+}
+
+/*
+ * Makes a mapping that has its slots, for this thread. Others can change the
+ * table meanwhile, as none of them can take these slots.
+ */
+static int map_own(struct wasm_table *table, struct wasm_mapping *m)
+{
+	int ret = apply(m);
+
+	if (!ret) {
+		free_copy(m);
+		return 0;
+	}
+	undo(table, m);
+	down_write(&table->lock);
+	mtree_erase(&table->tree, m->slot);
+	list_del(&m->node);
+	up_write(&table->lock);
+	return ret;
+}
+
 SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 {
 	struct wasm_table *table = &current->mm->context.table;
 	struct wasm_mapping *m;
 	struct tmap_args args;
-	bool fixed;
-	long ret;
+	bool fixed, changed;
+	u32 seq, slot;
+	int ret;
 
 	BUILD_BUG_ON(sizeof(args) != TMAP_ARGS_SIZE_VER0);
 	if (usize < TMAP_ARGS_SIZE_VER0)
@@ -524,7 +591,8 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	if (ret)
 		return ret;
 	fixed = args.flags & TMAP_FIXED;
-	if (args.flags & ~(TMAP_RESERVE | TMAP_FIXED | TMAP_NOWAIT))
+	if (args.flags & ~(TMAP_RESERVE | TMAP_FIXED | TMAP_NOWAIT |
+			   TMAP_THREAD))
 		return -EINVAL;
 	if (!args.slots || args.data != (unsigned long)args.data)
 		return -EINVAL;
@@ -533,7 +601,8 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	if (fixed && args.slot < first_slot())
 		return -EINVAL;
 	if (args.flags & TMAP_RESERVE ?
-		    args.fd != -1 || args.offset || args.length || args.data :
+		    args.fd != -1 || args.offset || args.length || args.data ||
+			    args.flags & TMAP_THREAD :
 		    !args.length)
 		return -EINVAL;
 
@@ -542,6 +611,8 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 		return -ENOMEM;
 	INIT_LIST_HEAD(&m->copies);
 	m->data = args.data;
+	if (args.flags & TMAP_THREAD)
+		m->owner = current;
 	if (!(args.flags & TMAP_RESERVE)) {
 		ret = get_chunk(&args, m);
 		if (ret)
@@ -552,30 +623,24 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	if (ret)
 		goto free;
 	ret = sync_locked(table);
+	seq = table->seq;
 	if (!ret)
 		ret = place_locked(table, m, args.slot, args.slots, fixed);
-	if (!ret) {
-		ret = apply(m);
-		if (ret) {
-			mtree_erase(&table->tree, m->slot);
-			undo(table, m);
-		}
-	}
-	if (!ret) {
-		m->mapped_seq = ++table->seq;
-		list_add_tail(&m->node, &table->mapped);
-		if (m->copy.size)
-			list_add_tail(&m->copies, &table->copies);
-		WRITE_ONCE(current_thread_info()->table_seq, table->seq);
-		ret = m->slot;
-	}
+	if (!ret && m->owner)
+		list_add_tail(&m->node, &current_thread_info()->table_own);
+	else if (!ret)
+		ret = map_locked(table, m);
+	slot = m->slot;
+	/* Also if this failed, but TMAP_FIXED unmapped what was there. */
+	changed = table->seq != seq;
 	up_write(&table->lock);
-	if (ret > 0) {
-		sync_others(!(args.flags & TMAP_NOWAIT));
-		return ret;
-	}
-	/* TMAP_FIXED may have unmapped what was there. */
-	sync_others(false);
+	if (changed)
+		sync_others(!ret &&
+			    !(args.flags & (TMAP_NOWAIT | TMAP_THREAD)));
+	if (!ret && args.flags & TMAP_THREAD)
+		ret = map_own(table, m);
+	if (!ret)
+		return slot;
 free:
 	free_mapping(m);
 	return ret;
@@ -585,7 +650,9 @@ SYSCALL_DEFINE3(tunmap, unsigned long, slot, unsigned long, slots,
 		unsigned int, flags)
 {
 	struct wasm_table *table = &current->mm->context.table;
+	bool changed;
 	int ret;
+	u32 seq;
 
 	if (flags)
 		return -EINVAL;
@@ -595,39 +662,51 @@ SYSCALL_DEFINE3(tunmap, unsigned long, slot, unsigned long, slots,
 	if (ret)
 		return ret;
 	ret = sync_locked(table);
+	seq = table->seq;
 	if (!ret)
 		ret = unmap_locked(table, slot, slots);
+	changed = table->seq != seq;
 	up_write(&table->lock);
-	if (!ret)
+	if (changed)
 		sync_others(true);
 	return ret;
 }
 
-/* A COPY clone gets its parent's mappings, which its worker has yet to make. */
-int wasm_table_init(struct mm_struct *mm)
+/*
+ * tsk, which is current, has run its last user code in mm, and any clone from
+ * here on finds it gone. Its worker keeps nothing of the table.
+ */
+void wasm_table_release(struct task_struct *tsk, struct mm_struct *mm)
 {
+	struct list_head *own = &task_thread_info(tsk)->table_own;
 	struct wasm_table *table = &mm->context.table;
-	/* dup_mm() copied the parent's; a new mm is all zeroes. */
-	bool copied = table->mapped.next;
+	struct wasm_mapping *m, *next;
+
+	/* Always so without an mm. */
+	if (list_empty(own))
+		return;
+	down_write(&table->lock);
+	list_for_each_entry_safe(m, next, own, node) {
+		mtree_erase(&table->tree, m->slot);
+		list_del(&m->node);
+		free_mapping(m);
+	}
+	up_write(&table->lock);
+}
+
+static int copy_mappings(struct list_head *to, struct wasm_table *table,
+			 const struct list_head *from,
+			 struct task_struct *owner)
+{
 	struct wasm_mapping *m, *child;
-	int ret = 0;
+	int ret;
 
-	init_rwsem(&table->lock);
-	mt_init_flags(&table->tree, MT_FLAGS_ALLOC_RANGE);
-	INIT_LIST_HEAD(&table->mapped);
-	INIT_LIST_HEAD(&table->unmapped);
-	INIT_LIST_HEAD(&table->copies);
-	if (!copied)
-		return 0;
-
-	/* The parent is alone in its mm, so its mappings stand still. */
-	list_for_each_entry(m, &current->mm->context.table.mapped, node) {
+	list_for_each_entry(m, from, node) {
 		child = kmalloc_obj(*child, GFP_KERNEL);
-		if (!child) {
-			ret = -ENOMEM;
-			goto fail;
-		}
+		if (!child)
+			return -ENOMEM;
 		*child = *m;
+		child->owner = owner;
 		INIT_LIST_HEAD(&child->copies);
 		if (child->chunk)
 			wasm_chunk_get(child->chunk);
@@ -638,13 +717,39 @@ int wasm_table_init(struct mm_struct *mm)
 					 GFP_KERNEL);
 		if (ret) {
 			free_mapping(child);
-			goto fail;
+			return ret;
 		}
-		list_add_tail(&child->node, &table->mapped);
+		list_add_tail(&child->node, to);
 	}
 	return 0;
-fail:
-	wasm_table_destroy(mm);
+}
+
+/*
+ * A COPY clone gets its parent's mappings, which its worker has yet to make:
+ * those of all threads, and those of the thread that it is a copy of.
+ */
+int wasm_table_init(struct task_struct *tsk, struct mm_struct *mm)
+{
+	struct wasm_table *table = &mm->context.table;
+	/* dup_mm() copied the parent's; a new mm is all zeroes. */
+	bool copied = table->mapped.next;
+	int ret;
+
+	init_rwsem(&table->lock);
+	mt_init_flags(&table->tree, MT_FLAGS_ALLOC_RANGE);
+	INIT_LIST_HEAD(&table->mapped);
+	INIT_LIST_HEAD(&table->unmapped);
+	INIT_LIST_HEAD(&table->copies);
+	if (!copied)
+		return 0;
+
+	/* The parent is alone in its mm, so its mappings stand still. */
+	ret = copy_mappings(&table->mapped, table,
+			    &current->mm->context.table.mapped, NULL) ?:
+	      copy_mappings(&task_thread_info(tsk)->table_own, table,
+			    &current_thread_info()->table_own, tsk);
+	if (ret)
+		wasm_table_destroy(mm);
 	return ret;
 }
 
@@ -652,9 +757,13 @@ void wasm_table_destroy(struct mm_struct *mm)
 {
 	struct wasm_table *table = &mm->context.table;
 	struct wasm_mapping *m, *next;
+	unsigned long index = 0;
 
-	list_splice_init(&table->unmapped, &table->mapped);
-	list_for_each_entry_safe(m, next, &table->mapped, node)
+	list_for_each_entry_safe(m, next, &table->unmapped, node)
+		free_mapping(m);
+	INIT_LIST_HEAD(&table->unmapped);
+	/* Also a thread's own, if it is a clone that failed. */
+	mt_for_each(&table->tree, m, index, ULONG_MAX)
 		free_mapping(m);
 	INIT_LIST_HEAD(&table->mapped);
 	mtree_destroy(&table->tree);

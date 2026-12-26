@@ -974,7 +974,7 @@ bool wasm_chunk_fits(const struct wasm_chunk *chunk,
  * worker does not hold its module.
  */
 int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
-			   unsigned long data)
+			   unsigned long data, bool own)
 {
 	const unsigned long numbers[] = {
 		[MEMORY_BASE] = data,
@@ -996,7 +996,7 @@ int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
 			offers[i].value = imports[i].number;
 	}
 	return wasm_user_instantiate(chunk->handle, slot + slots, offers,
-				     ARRAY_SIZE(offers));
+				     ARRAY_SIZE(offers), own);
 }
 
 /*
@@ -1009,5 +1009,6 @@ int wasm_load_program(void)
 {
 	struct wasm_chunk *chunk = current->mm->context.program;
 
-	return wasm_chunk_instantiate(chunk, 0, chunk->info.table_min, 0);
+	return wasm_chunk_instantiate(chunk, 0, chunk->info.table_min, 0,
+				      false);
 }

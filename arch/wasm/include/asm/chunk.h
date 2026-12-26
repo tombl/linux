@@ -58,7 +58,7 @@ bool wasm_chunk_is_program(const struct wasm_chunk *chunk);
 bool wasm_chunk_fits(const struct wasm_chunk *chunk,
 		     const struct wasm_chunk *program);
 int wasm_chunk_instantiate(struct wasm_chunk *chunk, u32 slot, u32 slots,
-			   unsigned long data);
+			   unsigned long data, bool own);
 int wasm_load_program(void);
 bool wasm_read_interp(void *start, u32 size, char *path, size_t path_size);
 int wasm_read_info(struct file *file, struct wasm_chunk_info *info);
