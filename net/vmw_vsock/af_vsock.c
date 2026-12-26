@@ -2043,7 +2043,8 @@ static int vsock_connectible_setsockopt(struct socket *sock,
 			goto exit;
 		}
 
-		if (transport && !vsock_msgzerocopy_allow(transport)) {
+		if (IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE) ||
+		    (transport && !vsock_msgzerocopy_allow(transport))) {
 			err = -EOPNOTSUPP;
 			goto exit;
 		}
