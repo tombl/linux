@@ -741,9 +741,11 @@ static int __init chunk_cache_init(void)
 	if (irq < 0)
 		return irq;
 	ret = request_irq(irq, publish_interrupt, 0, "chunk-cache", NULL);
-	if (!ret)
-		publish_irq = irq;
-	return ret;
+	if (ret)
+		return ret;
+	wasm_irq_prefer_idle_cpu(irq);
+	publish_irq = irq;
+	return 0;
 }
 device_initcall(chunk_cache_init);
 
