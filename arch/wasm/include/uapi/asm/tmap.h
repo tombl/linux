@@ -32,15 +32,13 @@ struct tmap_args {
 
 #define TMAP_ARGS_SIZE_VER0	48
 
-/* Map no chunk: keep the slots, empty. */
-#define TMAP_RESERVE	1
 /* Exactly at slot, in place of what is there. */
-#define TMAP_FIXED	2
+#define TMAP_FIXED	1
 /*
  * Return without waiting for threads that run user code. Such a thread can call
  * the new slots after its next system call.
  */
-#define TMAP_NOWAIT	4
+#define TMAP_NOWAIT	2
 /*
  * For the calling thread only, which has to be the one to unmap it. In every
  * other thread the slots are empty, but taken: tunmap() and TMAP_FIXED fail
@@ -48,8 +46,8 @@ struct tmap_args {
  * the chunk too, unless it shares the memory.
  *
  * Neither call waits for other threads then. If the chunk replaces one that all
- * threads have, that one goes as with TMAP_NOWAIT. Not with TMAP_RESERVE.
+ * threads have, that one goes as with TMAP_NOWAIT.
  */
-#define TMAP_THREAD	8
+#define TMAP_THREAD	4
 
 #endif

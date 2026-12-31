@@ -61,7 +61,6 @@ struct wasm_mapping {
 	u32 mapped_seq, unmapped_seq;
 	u32 slot, slots;
 	unsigned long data;
-	/* NULL for a reservation. */
 	struct wasm_chunk *chunk;
 	/*
 	 * A copy of the chunk, which nothing can change, for threads that
@@ -110,12 +109,9 @@ static void undo(struct wasm_table *table, struct wasm_mapping *m)
 /* Makes a mapping in this thread's table. */
 static int apply(struct wasm_mapping *m)
 {
-	int ret;
+	int ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data,
+					 m->owner);
 
-	if (!m->chunk)
-		return 0;
-	ret = wasm_chunk_instantiate(m->chunk, m->slot, m->slots, m->data,
-				     m->owner);
 	if (ret != -ENOENT || WARN_ON_ONCE(!m->copy.size))
 		return ret;
 	ret = wasm_chunk_compile(m->chunk, &m->copy);
@@ -352,10 +348,6 @@ static int unmap_locked(struct wasm_table *table, unsigned long slot,
 	mt_for_each(&table->tree, m, index, last) {
 		mtree_erase(&table->tree, m->slot);
 		list_del(&m->node);
-		if (!m->chunk) {
-			free_mapping(m);
-			continue;
-		}
 		if (m->owner) {
 			undo(table, m);
 			free_mapping(m);
@@ -589,19 +581,14 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	if (ret)
 		return ret;
 	fixed = args.flags & TMAP_FIXED;
-	if (args.flags & ~(TMAP_RESERVE | TMAP_FIXED | TMAP_NOWAIT |
-			   TMAP_THREAD))
+	if (args.flags & ~(TMAP_FIXED | TMAP_NOWAIT | TMAP_THREAD))
 		return -EINVAL;
-	if (!args.slots || args.data != (unsigned long)args.data)
+	if (!args.slots || !args.length ||
+	    args.data != (unsigned long)args.data)
 		return -EINVAL;
 	if (args.slots > WASM_TABLE_SLOTS || args.slot > WASM_TABLE_SLOTS - args.slots)
 		return fixed ? -EINVAL : -ENOMEM;
 	if (fixed && args.slot < first_slot())
-		return -EINVAL;
-	if (args.flags & TMAP_RESERVE ?
-		    args.fd != -1 || args.offset || args.length || args.data ||
-			    args.flags & TMAP_THREAD :
-		    !args.length)
 		return -EINVAL;
 
 	m = kzalloc_obj(*m, GFP_KERNEL);
@@ -611,11 +598,9 @@ SYSCALL_DEFINE2(tmap, const struct tmap_args __user *, uargs, size_t, usize)
 	m->data = args.data;
 	if (args.flags & TMAP_THREAD)
 		m->owner = current;
-	if (!(args.flags & TMAP_RESERVE)) {
-		ret = get_chunk(&args, m);
-		if (ret)
-			goto free;
-	}
+	ret = get_chunk(&args, m);
+	if (ret)
+		goto free;
 
 	ret = down_write_killable(&table->lock);
 	if (ret)
@@ -706,8 +691,7 @@ static int copy_mappings(struct list_head *to, struct wasm_table *table,
 		*child = *m;
 		child->owner = owner;
 		INIT_LIST_HEAD(&child->copies);
-		if (child->chunk)
-			wasm_chunk_get(child->chunk);
+		wasm_chunk_get(child->chunk);
 		/* The child gets every module from its parent's worker. */
 		child->copy = (struct wasm_chunk_source){};
 		ret = mtree_insert_range(&table->tree, child->slot,
