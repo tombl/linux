@@ -32,6 +32,8 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	/* A fork runs the same program. */
 	if (mm->context.program)
 		wasm_chunk_get(mm->context.program);
+	if (mm->context.image)
+		wasm_chunk_get(mm->context.image);
 	return 0;
 }
 
@@ -74,6 +76,9 @@ static void put_chunks(struct mm_struct *mm)
 	if (mm->context.program)
 		wasm_chunk_put(mm->context.program);
 	mm->context.program = NULL;
+	if (mm->context.image)
+		wasm_chunk_put(mm->context.image);
+	mm->context.image = NULL;
 }
 
 /*

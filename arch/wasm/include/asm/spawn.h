@@ -15,8 +15,12 @@
 struct wasm_spawn_wait {
 	s32 status;
 	u32 irq;
-	/* For WASM_USER_MEMORY_EXEC: the program, and its memory's limits. */
-	u32 handle;
+	/*
+	 * For WASM_USER_MEMORY_EXEC: the modules for the new space, of which
+	 * only the first has to exist, and its memory's limits.
+	 */
+	const u32 *handles;
+	u32 nr_handles;
 	u32 minimum_pages;
 	u32 maximum_pages;
 	struct completion done;

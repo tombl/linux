@@ -109,14 +109,14 @@ struct wasm_publish {
  */
 int wasm_import(user, compile)(u32 handle, const void *bytes, u32 offset,
 			       u32 len, u32 size, struct wasm_publish *publish);
-/* Whether this worker can make a space for a module. */
+/* Whether this worker holds a module, for a space or in it. */
 bool wasm_import(user, module_held)(u32 handle);
 
 /*
- * Makes a new space for this worker to enter, for a module that it holds.
- * Returns 0 or -ENOMEM.
+ * Makes a new space for this worker to enter, with those of the modules that it
+ * holds. Returns 0 or -ENOMEM.
  */
-int wasm_import(user, space_new)(u32 handle, u32 minimum_pages,
+int wasm_import(user, space_new)(const u32 *handles, u32 nr, u32 minimum_pages,
 				 u32 maximum_pages);
 /* Replaces this worker's space with the new one. */
 void wasm_import(user, space_enter)(void);
@@ -136,6 +136,9 @@ enum wasm_offer_kind {
 	WASM_OFFER_TABLE,
 	/* A global that holds value. */
 	WASM_OFFER_NUMBER,
+	/* The space's own, by number: a mutable global, and an exception tag. */
+	WASM_OFFER_GLOBAL,
+	WASM_OFFER_TAG,
 };
 
 struct wasm_offer {
