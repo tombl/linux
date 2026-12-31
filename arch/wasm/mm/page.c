@@ -4,6 +4,9 @@
 #include <linux/panic.h>
 #include <linux/spinlock.h>
 
+/* The memory grows by at least its current size divided by this. */
+#define MEMORY_GROW_DIVISOR 8
+
 static DEFINE_RAW_SPINLOCK(memory_grow_lock);
 
 static void materialize_memory(unsigned long desired)
@@ -19,17 +22,19 @@ static void materialize_memory(unsigned long desired)
 	current_pages = __builtin_wasm_memory_size(0);
 	if (current_pages < desired) {
 		/*
-		 * At least double, up to the memory's maximum (max_pfn, from
-		 * the devicetree; growth is exact until arch_zone_limits_init()
-		 * sets it), so that the memory grows a handful of times in its
-		 * life rather than once per allocation: in WebKit, growing a
-		 * shared memory can crash the page while another worker
-		 * destroys an instance of it. Depending on the engine and
-		 * platform, the extra pages are committed or zeroed before the
-		 * kernel uses them. If the engine cannot provide that much,
-		 * settle for the request itself.
+		 * Grow in proportion to the size, up to the memory's maximum
+		 * (max_pfn, from the devicetree; growth is exact until
+		 * arch_zone_limits_init() sets it). Growing for each allocation
+		 * would be too often: the engine has to update every worker,
+		 * and in WebKit before Safari 27.3 this can crash the page
+		 * while another worker destroys an instance of the memory.
+		 * Growing by much more would waste memory: depending on the
+		 * engine and platform, the extra pages count against the
+		 * page's limit before the kernel uses them. If the engine
+		 * cannot provide that much, settle for the request itself.
 		 */
-		target = max(desired, min(2 * current_pages, max_pfn));
+		target = current_pages + current_pages / MEMORY_GROW_DIVISOR;
+		target = max(desired, min(target, max_pfn));
 		previous = __builtin_wasm_memory_grow(0, target - current_pages);
 		if (previous < 0 && target != desired)
 			previous = __builtin_wasm_memory_grow(0, desired - current_pages);
