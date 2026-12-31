@@ -11,6 +11,9 @@ struct task_struct;
 
 void cpu_relax(void);
 
+extern bool wasm_limit_sleep;
+s64 wasm_sleep_limit_ns(unsigned int sleeps);
+
 /* The worker entry point of an exec successor, see process.c. */
 void wasm_exec_entry(void *task);
 

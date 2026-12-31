@@ -161,6 +161,8 @@ void __init setup_arch(char **cmdline_p)
 	}
 	smp_init_cpus(ncpus);
 
+	wasm_limit_sleep = of_property_read_bool(of_chosen, "limit-sleep");
+
 	memblock_dump_all();
 }
 

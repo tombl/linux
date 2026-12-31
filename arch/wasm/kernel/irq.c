@@ -61,8 +61,10 @@ void __cpuidle arch_cpu_idle(void)
 {
 	struct pending_irqs *pending = this_cpu_ptr(&irq_pending);
 	u64 deadline = __this_cpu_read(timer_deadline_ns);
+	unsigned int sleeps = 0;
+	s64 timeout_ns, limit_ns;
+	bool limited;
 	u64 now;
-	s64 timeout_ns;
 	int ret;
 
 	if (deadline == 0) {
@@ -88,8 +90,20 @@ void __cpuidle arch_cpu_idle(void)
 		return;
 	}
 
-	ret = __builtin_wasm_memory_atomic_wait64(&pending->summary.counter, 0,
-						  timeout_ns);
+	for (;;) {
+		limit_ns = wasm_sleep_limit_ns(sleeps++);
+		limited = limit_ns >= 0 &&
+			  (timeout_ns < 0 || limit_ns < timeout_ns);
+		ret = __builtin_wasm_memory_atomic_wait64(
+			&pending->summary.counter, 0,
+			limited ? limit_ns : timeout_ns);
+		if (ret != 2 || !limited)
+			break;
+		if (deadline) {
+			now = wasm_kernel_get_now_nsec();
+			timeout_ns = max_t(s64, deadline - now, 0);
+		}
+	}
 
 	if (ret == 2 /* timeout reached */) {
 		__this_cpu_write(timer_deadline_ns, 0);
