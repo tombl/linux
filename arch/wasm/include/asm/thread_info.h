@@ -53,6 +53,15 @@ struct thread_info {
 	 * wasm_wait_for_spawns().
 	 */
 	atomic_t spawns_pending;
+	/* This worker's table is still empty; see kernel/tmap.c. */
+	bool table_fresh;
+	/*
+	 * The table's seq when this worker's table last caught up, or, while it
+	 * is fresh, that of the worker that this one got its modules from.
+	 */
+	u32 table_seq;
+	/* What only this thread has in its table, under the table's lock. */
+	struct list_head table_own;
 	/* The slot where the task's user code starts, and its argument. */
 	uintptr_t entry, entry_arg;
 	/* The result of copying active_siginfo to a handler. */
@@ -78,8 +87,14 @@ struct thread_info {
 		.exec_restart = false,               \
 		.borrowed_user_memory = false,       \
 		.spawns_pending = ATOMIC_INIT(0),    \
+		.table_fresh = false,                \
+		.table_seq = 0,                      \
 	}
 
 #include <asm-generic/thread_info_tif.h>
+
+/* The process's table changed, and this thread's worker has yet to follow. */
+#define TIF_TABLE_SYNC		16
+#define _TIF_TABLE_SYNC		BIT(TIF_TABLE_SYNC)
 
 #endif

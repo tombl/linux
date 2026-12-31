@@ -1,4 +1,5 @@
 #include <asm/remote_vm.h>
+#include <asm/tmap.h>
 #include <asm/wasm_imports.h>
 #include <asm/unistd.h>
 #include <linux/entry-common.h>
@@ -160,6 +161,15 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 	/* it may not return */
 	wasm_account_user_memory();
 	if (get_signal(&ksig)) {
+		/*
+		 * The handler may be in a chunk that this thread has yet to
+		 * map, also if it was mapped while get_signal() had the thread
+		 * stopped.
+		 */
+		if (test_thread_flag(TIF_TABLE_SYNC) && wasm_table_sync()) {
+			force_fatal_sig(SIGSEGV);
+			return;
+		}
 		syscall_restart(regs, true, &ksig.ka);
 		call_signal_handler(&ksig, regs);
 		return;

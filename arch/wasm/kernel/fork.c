@@ -1,4 +1,4 @@
-#include <asm/chunk.h>
+#include <asm/tmap.h>
 #include <asm/wasm_imports.h>
 #include <linux/mm_types.h>
 #include <linux/rcupdate.h>
@@ -17,7 +17,7 @@ int wasm_call_clone_fn(void *arg)
 	current_thread_info()->entry = (uintptr_t)clone_fn->fn;
 	current_thread_info()->entry_arg = (uintptr_t)clone_fn->arg;
 	kfree(clone_fn);
-	if (wasm_load_program())
+	if (wasm_table_sync())
 		do_group_exit(SIGSEGV);
 	return 0;
 }
@@ -32,6 +32,7 @@ int wasm_call_clone_fn(void *arg)
  */
 void wasm_deactivate_mm(struct task_struct *tsk, struct mm_struct *mm)
 {
+	wasm_table_release(tsk, mm);
 	/* Pairs with smp_rmb() in wasm_mm_shared(). */
 	smp_store_release(&task_thread_info(tsk)->released_mm, mm);
 	/* Whoever sees the wakeup must see this too. */
@@ -90,6 +91,12 @@ SYSCALL_DEFINE6(clone, void *__user, fn, void *__user, fn_arg, unsigned long,
 	 */
 	if (!(clone_flags & CLONE_VM) && wasm_mm_shared(current->mm))
 		return -EOPNOTSUPP;
+
+	/* The child gets the modules that this worker has. */
+	if (test_thread_flag(TIF_TABLE_SYNC) && wasm_table_sync()) {
+		force_fatal_sig(SIGSEGV);
+		return -EINTR;
+	}
 
 	kargs = (struct kernel_clone_args) {
 		.flags = (lower_32_bits(clone_flags) & ~CSIGNAL),

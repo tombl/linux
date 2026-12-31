@@ -3,6 +3,7 @@
 #include <asm/chunk.h>
 #include <asm/remote_vm.h>
 #include <asm/spawn.h>
+#include <asm/tmap.h>
 #include <linux/auxvec.h>
 #include <linux/binfmts.h>
 #include <linux/cred.h>
@@ -447,12 +448,14 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 
 	ti->entry = WASM_ENTRY_SLOT;
 	ti->entry_arg = 0;
+	ti->table_fresh = true;
+	ti->table_seq = 0;
 	if (in_place) {
 		wasm_user_space_enter();
 		WRITE_ONCE(ti->context_mm, current->mm);
 		/* Serve remote access queued while there was no context. */
 		wasm_service_remote_request(current);
-		if (wasm_load_program())
+		if (wasm_table_sync())
 			force_fatal_sig(SIGSEGV);
 		/* Enter the new image on the way back to userspace. */
 		ti->exec_restart = true;
