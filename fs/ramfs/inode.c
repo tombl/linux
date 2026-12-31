@@ -704,6 +704,9 @@ int ramfs_init_fs_context(struct fs_context *fc)
 		fsi->mount_opts.max_pages = totalram_pages() / 2;
 	fc->s_fs_info = fsi;
 	fc->ops = &ramfs_context_ops;
+	/* Only file-nommu.c counts the changes of a file's size. */
+	if (!IS_ENABLED(CONFIG_MMU))
+		fc->sb_flags |= SB_I_VERSION;
 	return 0;
 }
 

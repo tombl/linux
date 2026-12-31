@@ -722,6 +722,21 @@ int sb_prepare_remount_readonly(struct super_block *sb)
 	return err;
 }
 
+/*
+ * The unique id of the oldest mount of a superblock that is mounted. A device
+ * number can come back after an unmount, and these ids cannot: as long as the
+ * caller has a mount of it, no other superblock ever had this one.
+ */
+u64 sb_oldest_mnt_id(struct super_block *sb)
+{
+	u64 id = U64_MAX;
+
+	guard(mount_locked_reader)();
+	for (struct mount *m = sb->s_mounts; m; m = m->mnt_next_for_sb)
+		id = min(id, m->mnt_id_unique);
+	return id;
+}
+
 static void free_vfsmnt(struct mount *mnt)
 {
 	mnt_idmap_put(mnt_idmap(&mnt->mnt));

@@ -598,16 +598,18 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	name_len = snprintf(name, ARRAY_SIZE(name), "%s (%d)", p->comm, p->pid);
 
 	if (args->fn == wasm_call_clone_fn)
-		user_memory = args->flags & CLONE_VM ?
-			WASM_USER_MEMORY_SHARE : WASM_USER_MEMORY_COPY;
+		user_memory = !(args->flags & CLONE_VM) ?
+				      WASM_USER_MEMORY_COPY :
+			      args->flags & CLONE_THREAD ?
+				      WASM_USER_MEMORY_SHARE :
+				      WASM_USER_MEMORY_BORROW;
 	if (user_memory != WASM_USER_MEMORY_NONE)
 		task_thread_info(p)->context_mm = p->mm;
 	/*
 	 * A thread's exec ends the other threads, which leaves this worker the
 	 * only user of the memory; another process sharing it lives on.
 	 */
-	if (user_memory == WASM_USER_MEMORY_SHARE &&
-	    !(args->flags & CLONE_THREAD))
+	if (user_memory == WASM_USER_MEMORY_BORROW)
 		task_thread_info(p)->borrowed_user_memory = true;
 
 	/*

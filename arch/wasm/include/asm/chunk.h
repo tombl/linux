@@ -29,6 +29,7 @@ struct wasm_chunk_info {
 struct wasm_chunk *wasm_chunk_open(struct file *file);
 struct wasm_chunk *wasm_chunk_get(struct wasm_chunk *chunk);
 void wasm_chunk_put(struct wasm_chunk *chunk);
+u32 wasm_chunk_handle(const struct wasm_chunk *chunk);
 const struct wasm_chunk_info *wasm_chunk_info(const struct wasm_chunk *chunk);
 bool wasm_chunk_is_program(const struct wasm_chunk *chunk);
 int wasm_load_program(void);
