@@ -79,17 +79,23 @@ int ramfs_charge_folio(struct inode *inode, struct folio *folio, bool force)
 		atomic_long_sub(nr, &fsi->used_pages);
 		return -ENOSPC;
 	}
-	folio->private = fsi;
+	folio_attach_private(folio, fsi);
 	return 0;
 }
 
 static void ramfs_free_folio(struct folio *folio)
 {
-	struct ramfs_fs_info *fsi = folio->private;
+	struct ramfs_fs_info *fsi = folio_detach_private(folio);
 
 	if (fsi)
 		atomic_long_sub(folio_nr_pages(folio), &fsi->used_pages);
-	folio->private = NULL;
+}
+
+/* A clean folio must drop its private data before it can leave the cache. */
+static bool ramfs_release_folio(struct folio *folio, gfp_t gfp)
+{
+	ramfs_free_folio(folio);
+	return true;
 }
 
 static int ramfs_read_folio(struct file *file, struct folio *folio)
@@ -129,6 +135,7 @@ static const struct address_space_operations ramfs_aops = {
 	.write_begin	= ramfs_write_begin,
 	.write_end	= ramfs_write_end,
 	.dirty_folio	= noop_dirty_folio,
+	.release_folio	= ramfs_release_folio,
 	.free_folio	= ramfs_free_folio,
 };
 
@@ -243,7 +250,7 @@ static int ramfs_xattr_handler_get(const struct xattr_handler *handler,
 }
 
 static int ramfs_xattr_handler_set(const struct xattr_handler *handler,
-				   struct mnt_idmap *idmap,
+				   const struct mnt_idmap *idmap,
 				   struct dentry *unused, struct inode *inode,
 				   const char *name, const void *value,
 				   size_t size, int flags)
@@ -343,7 +350,7 @@ struct inode *ramfs_get_inode(struct super_block *sb,
  */
 /* SMP-safe */
 static int
-ramfs_mknod(struct mnt_idmap *idmap, struct inode *dir,
+ramfs_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 	    struct dentry *dentry, umode_t mode, dev_t dev)
 {
 	struct inode * inode = ramfs_get_inode(dir->i_sb, dir, mode, dev);
@@ -366,22 +373,22 @@ out:
 	return error;
 }
 
-static struct dentry *ramfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+static struct dentry *ramfs_mkdir(const struct mnt_idmap *idmap, struct inode *dir,
 				 struct dentry *dentry, umode_t mode)
 {
-	int retval = ramfs_mknod(&nop_mnt_idmap, dir, dentry, mode | S_IFDIR, 0);
+	int retval = ramfs_mknod(&nop_mnt_idmap, dir, dentry, mode, 0);
 	if (!retval)
 		inc_nlink(dir);
 	return ERR_PTR(retval);
 }
 
-static int ramfs_create(struct mnt_idmap *idmap, struct inode *dir,
-			struct dentry *dentry, umode_t mode, bool excl)
+static int ramfs_create(const struct mnt_idmap *idmap, struct inode *dir,
+			struct dentry *dentry, umode_t mode)
 {
 	return ramfs_mknod(&nop_mnt_idmap, dir, dentry, mode | S_IFREG, 0);
 }
 
-static int ramfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
+static int ramfs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 			 struct dentry *dentry, const char *symname)
 {
 	struct inode *inode;
@@ -411,7 +418,7 @@ out:
 	return error;
 }
 
-static int ramfs_tmpfile(struct mnt_idmap *idmap,
+static int ramfs_tmpfile(const struct mnt_idmap *idmap,
 			 struct inode *dir, struct file *file, umode_t mode)
 {
 	struct inode *inode;
@@ -434,7 +441,7 @@ out:
 	return finish_open_simple(file, error);
 }
 
-static int ramfs_whiteout(struct mnt_idmap *idmap,
+static int ramfs_whiteout(const struct mnt_idmap *idmap,
 			  struct inode *old_dir, struct dentry *old_dentry)
 {
 	struct dentry *whiteout;
@@ -449,7 +456,7 @@ static int ramfs_whiteout(struct mnt_idmap *idmap,
 	return error;
 }
 
-static int ramfs_rename2(struct mnt_idmap *idmap,
+static int ramfs_rename2(const struct mnt_idmap *idmap,
 			 struct inode *old_dir, struct dentry *old_dentry,
 			 struct inode *new_dir, struct dentry *new_dentry,
 			 unsigned int flags)
@@ -498,7 +505,7 @@ int ramfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 	return 0;
 }
 
-int ramfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
+int ramfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 		       struct file_kattr *fa)
 {
 	struct inode *inode = d_inode(dentry);
@@ -518,7 +525,7 @@ int ramfs_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
 	return 0;
 }
 
-int ramfs_getattr(struct mnt_idmap *idmap, const struct path *path,
+int ramfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 		  struct kstat *stat, u32 request_mask,
 		  unsigned int query_flags)
 {

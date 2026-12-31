@@ -347,7 +347,7 @@ static int bu21029_probe(struct i2c_client *client)
 		return -EIO;
 	}
 
-	bu21029 = devm_kzalloc(dev, sizeof(*bu21029), GFP_KERNEL);
+	bu21029 = devm_kzalloc_obj(dev, *bu21029);
 	if (!bu21029)
 		return -ENOMEM;
 
@@ -442,7 +442,7 @@ static int bu21029_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(bu21029_pm_ops, bu21029_suspend, bu21029_resume);
 
 static const struct i2c_device_id bu21029_ids[] = {
-	{ DRIVER_NAME },
+	{ .name = DRIVER_NAME },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(i2c, bu21029_ids);

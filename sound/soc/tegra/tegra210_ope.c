@@ -7,7 +7,6 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/io.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -308,7 +307,7 @@ static int tegra210_ope_probe(struct platform_device *pdev)
 	void __iomem *regs;
 	int err;
 
-	ope = devm_kzalloc(dev, sizeof(*ope), GFP_KERNEL);
+	ope = devm_kzalloc_obj(dev, *ope);
 	if (!ope)
 		return -ENOMEM;
 

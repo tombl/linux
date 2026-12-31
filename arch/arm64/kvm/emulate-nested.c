@@ -136,6 +136,8 @@ enum cgt_group_id {
 	CGT_CPTR_TTA,
 	CGT_MDCR_HPMN,
 
+	CGT_HCR_NV_HCRX_nNVTGE,
+
 	/* Must be last */
 	__NR_CGT_GROUP_IDS__
 };
@@ -143,176 +145,176 @@ enum cgt_group_id {
 static const struct trap_bits coarse_trap_bits[] = {
 	[CGT_HCR_TID1] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TID1,
-		.mask		= HCR_TID1,
+		.value 		= HCR_EL2_TID1,
+		.mask		= HCR_EL2_TID1,
 		.behaviour	= BEHAVE_FORWARD_READ,
 	},
 	[CGT_HCR_TID2] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TID2,
-		.mask		= HCR_TID2,
+		.value 		= HCR_EL2_TID2,
+		.mask		= HCR_EL2_TID2,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TID3] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TID3,
-		.mask		= HCR_TID3,
+		.value 		= HCR_EL2_TID3,
+		.mask		= HCR_EL2_TID3,
 		.behaviour	= BEHAVE_FORWARD_READ,
 	},
 	[CGT_HCR_IMO] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_IMO,
-		.mask		= HCR_IMO,
+		.value 		= HCR_EL2_IMO,
+		.mask		= HCR_EL2_IMO,
 		.behaviour	= BEHAVE_FORWARD_WRITE,
 	},
 	[CGT_HCR_FMO] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_FMO,
-		.mask		= HCR_FMO,
+		.value 		= HCR_EL2_FMO,
+		.mask		= HCR_EL2_FMO,
 		.behaviour	= BEHAVE_FORWARD_WRITE,
 	},
 	[CGT_HCR_TIDCP] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TIDCP,
-		.mask		= HCR_TIDCP,
+		.value		= HCR_EL2_TIDCP,
+		.mask		= HCR_EL2_TIDCP,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TACR] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TACR,
-		.mask		= HCR_TACR,
+		.value		= HCR_EL2_TACR,
+		.mask		= HCR_EL2_TACR,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TSW] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TSW,
-		.mask		= HCR_TSW,
+		.value		= HCR_EL2_TSW,
+		.mask		= HCR_EL2_TSW,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TPC] = { /* Also called TCPC when FEAT_DPB is implemented */
 		.index		= HCR_EL2,
-		.value		= HCR_TPC,
-		.mask		= HCR_TPC,
+		.value		= HCR_EL2_TPCP,
+		.mask		= HCR_EL2_TPCP,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TPU] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TPU,
-		.mask		= HCR_TPU,
+		.value		= HCR_EL2_TPU,
+		.mask		= HCR_EL2_TPU,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TTLB] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TTLB,
-		.mask		= HCR_TTLB,
+		.value		= HCR_EL2_TTLB,
+		.mask		= HCR_EL2_TTLB,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TVM] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TVM,
-		.mask		= HCR_TVM,
+		.value		= HCR_EL2_TVM,
+		.mask		= HCR_EL2_TVM,
 		.behaviour	= BEHAVE_FORWARD_WRITE,
 	},
 	[CGT_HCR_TDZ] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TDZ,
-		.mask		= HCR_TDZ,
+		.value		= HCR_EL2_TDZ,
+		.mask		= HCR_EL2_TDZ,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TRVM] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TRVM,
-		.mask		= HCR_TRVM,
+		.value		= HCR_EL2_TRVM,
+		.mask		= HCR_EL2_TRVM,
 		.behaviour	= BEHAVE_FORWARD_READ,
 	},
 	[CGT_HCR_TLOR] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TLOR,
-		.mask		= HCR_TLOR,
+		.value		= HCR_EL2_TLOR,
+		.mask		= HCR_EL2_TLOR,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TERR] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TERR,
-		.mask		= HCR_TERR,
+		.value		= HCR_EL2_TERR,
+		.mask		= HCR_EL2_TERR,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_APK] = {
 		.index		= HCR_EL2,
 		.value		= 0,
-		.mask		= HCR_APK,
+		.mask		= HCR_EL2_APK,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_NV] = {
 		.index		= HCR_EL2,
-		.value		= HCR_NV,
-		.mask		= HCR_NV,
+		.value		= HCR_EL2_NV,
+		.mask		= HCR_EL2_NV,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_NV_nNV2] = {
 		.index		= HCR_EL2,
-		.value		= HCR_NV,
-		.mask		= HCR_NV | HCR_NV2,
+		.value		= HCR_EL2_NV,
+		.mask		= HCR_EL2_NV | HCR_EL2_NV2,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_NV1_nNV2] = {
 		.index		= HCR_EL2,
-		.value		= HCR_NV | HCR_NV1,
-		.mask		= HCR_NV | HCR_NV1 | HCR_NV2,
+		.value		= HCR_EL2_NV | HCR_EL2_NV1,
+		.mask		= HCR_EL2_NV | HCR_EL2_NV1 | HCR_EL2_NV2,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_AT] = {
 		.index		= HCR_EL2,
-		.value		= HCR_AT,
-		.mask		= HCR_AT,
+		.value		= HCR_EL2_AT,
+		.mask		= HCR_EL2_AT,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_nFIEN] = {
 		.index		= HCR_EL2,
 		.value		= 0,
-		.mask		= HCR_FIEN,
+		.mask		= HCR_EL2_FIEN,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TID4] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TID4,
-		.mask		= HCR_TID4,
+		.value 		= HCR_EL2_TID4,
+		.mask		= HCR_EL2_TID4,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TICAB] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TICAB,
-		.mask		= HCR_TICAB,
+		.value 		= HCR_EL2_TICAB,
+		.mask		= HCR_EL2_TICAB,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TOCU] = {
 		.index		= HCR_EL2,
-		.value 		= HCR_TOCU,
-		.mask		= HCR_TOCU,
+		.value 		= HCR_EL2_TOCU,
+		.mask		= HCR_EL2_TOCU,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_ENSCXT] = {
 		.index		= HCR_EL2,
 		.value 		= 0,
-		.mask		= HCR_ENSCXT,
+		.mask		= HCR_EL2_EnSCXT,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TTLBIS] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TTLBIS,
-		.mask		= HCR_TTLBIS,
+		.value		= HCR_EL2_TTLBIS,
+		.mask		= HCR_EL2_TTLBIS,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TTLBOS] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TTLBOS,
-		.mask		= HCR_TTLBOS,
+		.value		= HCR_EL2_TTLBOS,
+		.mask		= HCR_EL2_TTLBOS,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_HCR_TID5] = {
 		.index		= HCR_EL2,
-		.value		= HCR_TID5,
-		.mask		= HCR_TID5,
+		.value		= HCR_EL2_TID5,
+		.mask		= HCR_EL2_TID5,
 		.behaviour	= BEHAVE_FORWARD_RW,
 	},
 	[CGT_MDCR_TPMCR] = {
@@ -526,7 +528,7 @@ static bool is_nested_nv2_guest(struct kvm_vcpu *vcpu)
 	u64 val;
 
 	val = __vcpu_sys_reg(vcpu, HCR_EL2);
-	return ((val & (HCR_E2H | HCR_TGE | HCR_NV2 | HCR_NV1 | HCR_NV)) == (HCR_E2H | HCR_NV2 | HCR_NV));
+	return ((val & (HCR_EL2_E2H | HCR_EL2_TGE | HCR_EL2_NV2 | HCR_EL2_NV1 | HCR_EL2_NV)) == (HCR_EL2_E2H | HCR_EL2_NV2 | HCR_EL2_NV));
 }
 
 static enum trap_behaviour check_cnthctl_el1nvpct(struct kvm_vcpu *vcpu)
@@ -588,6 +590,15 @@ static enum trap_behaviour check_mdcr_hpmn(struct kvm_vcpu *vcpu)
 	return BEHAVE_HANDLE_LOCALLY;
 }
 
+static enum trap_behaviour check_hcr_nv_hcrx_nnvtge(struct kvm_vcpu *vcpu)
+{
+	if ((__vcpu_sys_reg(vcpu, HCR_EL2) & HCR_EL2_NV) &&
+	    !(__vcpu_sys_reg(vcpu, HCRX_EL2) & HCRX_EL2_NVTGE))
+		return BEHAVE_FORWARD_RW;
+
+	return BEHAVE_HANDLE_LOCALLY;
+}
+
 #define CCC(id, fn)				\
 	[id - __COMPLEX_CONDITIONS__] = fn
 
@@ -598,6 +609,7 @@ static const complex_condition_check ccc[] = {
 	CCC(CGT_CNTHCTL_EL1NVVCT, check_cnthctl_el1nvvct),
 	CCC(CGT_CPTR_TTA, check_cptr_tta),
 	CCC(CGT_MDCR_HPMN, check_mdcr_hpmn),
+	CCC(CGT_HCR_NV_HCRX_nNVTGE, check_hcr_nv_hcrx_nnvtge),
 };
 
 /*
@@ -853,6 +865,7 @@ static const struct encoding_to_trap_config encoding_to_cgt[] __initconst = {
 	SR_TRAP(SYS_SCTLR2_EL2,		CGT_HCR_NV),
 	SR_RANGE_TRAP(SYS_HCR_EL2,
 		      SYS_HCRX_EL2,	CGT_HCR_NV),
+	SR_TRAP(SYS_NVHCR_EL2,		CGT_HCR_NV_HCRX_nNVTGE),
 	SR_TRAP(SYS_SMPRIMAP_EL2,	CGT_HCR_NV),
 	SR_TRAP(SYS_SMCR_EL2,		CGT_HCR_NV),
 	SR_RANGE_TRAP(SYS_TTBR0_EL2,
@@ -876,6 +889,9 @@ static const struct encoding_to_trap_config encoding_to_cgt[] __initconst = {
 	SR_TRAP(SYS_PMSCR_EL2,		CGT_HCR_NV),
 	SR_TRAP(SYS_MAIR_EL2,		CGT_HCR_NV),
 	SR_TRAP(SYS_AMAIR_EL2,		CGT_HCR_NV),
+	SR_TRAP(SYS_PIR_EL2,		CGT_HCR_NV),
+	SR_TRAP(SYS_PIRE0_EL2,		CGT_HCR_NV),
+	SR_TRAP(SYS_POR_EL2,		CGT_HCR_NV),
 	SR_TRAP(SYS_MPAMHCR_EL2,	CGT_HCR_NV),
 	SR_TRAP(SYS_MPAMVPMV_EL2,	CGT_HCR_NV),
 	SR_TRAP(SYS_MPAM2_EL2,		CGT_HCR_NV),
@@ -926,8 +942,10 @@ static const struct encoding_to_trap_config encoding_to_cgt[] __initconst = {
 		      sys_reg(3, 5, 14, 1, 0), CGT_HCR_NV),
 	SR_TRAP(SYS_CNTP_CTL_EL02,	CGT_CNTHCTL_EL1NVPCT),
 	SR_TRAP(SYS_CNTP_CVAL_EL02,	CGT_CNTHCTL_EL1NVPCT),
+	SR_TRAP(SYS_CNTP_TVAL_EL02,	CGT_HCR_NV),
 	SR_TRAP(SYS_CNTV_CTL_EL02,	CGT_CNTHCTL_EL1NVVCT),
 	SR_TRAP(SYS_CNTV_CVAL_EL02,	CGT_CNTHCTL_EL1NVVCT),
+	SR_TRAP(SYS_CNTV_TVAL_EL02,	CGT_HCR_NV),
 	SR_TRAP(OP_AT_S1E2R,		CGT_HCR_NV),
 	SR_TRAP(OP_AT_S1E2W,		CGT_HCR_NV),
 	SR_TRAP(OP_AT_S12E1R,		CGT_HCR_NV),
@@ -1418,7 +1436,7 @@ static const struct encoding_to_trap_config encoding_to_fgt[] __initconst = {
 	SR_FGT(SYS_CPACRMASK_EL1,	HFGRTR2, nCPACRMASK_EL1, 0),
 	SR_FGT(SYS_PFAR_EL1,		HFGRTR2, nPFAR_EL1, 0),
 	SR_FGT(SYS_RCWSMASK_EL1,	HFGRTR2, nRCWSMASK_EL1, 0),
-	SR_FGT(SYS_SCTLR2ALIAS_EL1,	HFGRTR2, nSCTLRALIAS2_EL1, 0),
+	SR_FGT(SYS_SCTLR2ALIAS_EL1,	HFGRTR2, nSCTLR2ALIAS_EL1, 0),
 	SR_FGT(SYS_SCTLR2MASK_EL1,	HFGRTR2, nSCTLR2MASK_EL1, 0),
 	SR_FGT(SYS_SCTLRALIAS_EL1,	HFGRTR2, nSCTLRALIAS_EL1, 0),
 	SR_FGT(SYS_SCTLRMASK_EL1,	HFGRTR2, nSCTLRMASK_EL1, 0),
@@ -1432,7 +1450,7 @@ static const struct encoding_to_trap_config encoding_to_fgt[] __initconst = {
 	SR_FGT(OP_AT_S1E1A, 		HFGITR, ATS1E1A, 1),
 	SR_FGT(OP_COSP_RCTX, 		HFGITR, COSPRCTX, 1),
 	SR_FGT(OP_GCSPUSHX, 		HFGITR, nGCSEPP, 0),
-	SR_FGT(OP_GCSPOPX, 		HFGITR, nGCSEPP, 0),
+	SR_FGT(OP_GCSPOPCX, 		HFGITR, nGCSEPP, 0),
 	SR_FGT(OP_GCSPUSHM, 		HFGITR, nGCSPUSHM_EL1, 0),
 	SR_FGT(OP_BRB_IALL, 		HFGITR, nBRBIALL, 0),
 	SR_FGT(OP_BRB_INJ, 		HFGITR, nBRBINJ, 0),
@@ -2320,7 +2338,6 @@ int __init populate_nv_trap_config(void)
 	BUILD_BUG_ON(__NR_CGT_GROUP_IDS__ > BIT(TC_CGT_BITS));
 	BUILD_BUG_ON(__NR_FGT_GROUP_IDS__ > BIT(TC_FGT_BITS));
 	BUILD_BUG_ON(__NR_FG_FILTER_IDS__ > BIT(TC_FGF_BITS));
-	BUILD_BUG_ON(__HCRX_EL2_MASK & __HCRX_EL2_nMASK);
 
 	for (int i = 0; i < ARRAY_SIZE(encoding_to_cgt); i++) {
 		const struct encoding_to_trap_config *cgt = &encoding_to_cgt[i];
@@ -2345,10 +2362,6 @@ int __init populate_nv_trap_config(void)
 			}
 		}
 	}
-
-	if (__HCRX_EL2_RES0 != HCRX_EL2_RES0)
-		kvm_info("Sanitised HCR_EL2_RES0 = %016llx, expecting %016llx\n",
-			 __HCRX_EL2_RES0, HCRX_EL2_RES0);
 
 	kvm_info("nv: %ld coarse grained trap handlers\n",
 		 ARRAY_SIZE(encoding_to_cgt));
@@ -2377,9 +2390,6 @@ int __init populate_nv_trap_config(void)
 				ret = -EINVAL;
 				print_nv_trap_error(fgt, "FGT bit is reserved", ret);
 			}
-
-			if (!cpus_have_final_cap(ARM64_HAS_FGT))
-				continue;
 
 			prev = xa_store(&sr_forward_xa, enc,
 					xa_mk_value(tc.val), GFP_KERNEL);
@@ -2424,7 +2434,7 @@ int __init populate_nv_trap_config(void)
 }
 
 int __init populate_sysreg_config(const struct sys_reg_desc *sr,
-				  unsigned int idx)
+				  unsigned int idx, bool needs_nv_trap)
 {
 	union trap_config tc;
 	u32 encoding;
@@ -2441,6 +2451,9 @@ int __init populate_sysreg_config(const struct sys_reg_desc *sr,
 
 	encoding = sys_reg(sr->Op0, sr->Op1, sr->CRn, sr->CRm, sr->Op2);
 	tc = get_trap_config(encoding);
+
+	if (needs_nv_trap && !tc.val)
+		kvm_err("sysreg %s has no NV trap configuration\n", sr->name);
 
 	if (tc.sri) {
 		kvm_err("sysreg %s (%d) duplicate entry (%d)\n",
@@ -2631,6 +2644,14 @@ bool triage_sysreg_trap(struct kvm_vcpu *vcpu, int *sr_index)
 		fgtreg = HFGITR2_EL2;
 		break;
 
+	case ICH_HFGRTR_GROUP:
+		fgtreg = is_read ? ICH_HFGRTR_EL2 : ICH_HFGWTR_EL2;
+		break;
+
+	case ICH_HFGITR_GROUP:
+		fgtreg = ICH_HFGITR_EL2;
+		break;
+
 	default:
 		/* Something is really wrong, bail out */
 		WARN_ONCE(1, "Bad FGT group (encoding %08x, config %016llx)\n",
@@ -2709,7 +2730,7 @@ static bool forward_hcr_traps(struct kvm_vcpu *vcpu, u64 control_bit)
 
 bool forward_smc_trap(struct kvm_vcpu *vcpu)
 {
-	return forward_hcr_traps(vcpu, HCR_TSC);
+	return forward_hcr_traps(vcpu, HCR_EL2_TSC);
 }
 
 static bool forward_mdcr_traps(struct kvm_vcpu *vcpu, u64 control_bit)
@@ -2738,17 +2759,33 @@ static u64 kvm_check_illegal_exception_return(struct kvm_vcpu *vcpu, u64 spsr)
 	    (spsr & PSR_MODE32_BIT) ||
 	    (vcpu_el2_tge_is_set(vcpu) && (mode == PSR_MODE_EL1t ||
 					   mode == PSR_MODE_EL1h))) {
-		/*
-		 * The guest is playing with our nerves. Preserve EL, SP,
-		 * masks, flags from the existing PSTATE, and set IL.
-		 * The HW will then generate an Illegal State Exception
-		 * immediately after ERET.
-		 */
-		spsr = *vcpu_cpsr(vcpu);
+		u64 mask;
 
-		spsr &= (PSR_D_BIT | PSR_A_BIT | PSR_I_BIT | PSR_F_BIT |
-			 PSR_N_BIT | PSR_Z_BIT | PSR_C_BIT | PSR_V_BIT |
-			 PSR_MODE_MASK | PSR_MODE32_BIT);
+		/*
+		 * On an illegal exception return, the flags and masks are
+		 * taken from the SPSR while PSTATE.{EL,SP,nRW} and, if
+		 * FEAT_GCS, PSTATE.EXLOCK are unchanged (R_VWJHB). Set IL
+		 * so the HW generates an Illegal State Exception right
+		 * after ERET.
+		 */
+		mask = PSR_D_BIT | PSR_A_BIT | PSR_I_BIT | PSR_F_BIT |
+		       PSR_N_BIT | PSR_Z_BIT | PSR_C_BIT | PSR_V_BIT;
+
+		if (kvm_has_feat(vcpu->kvm, ID_AA64MMFR1_EL1, PAN, IMP))
+			mask |= PSR_PAN_BIT;
+		if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, NMI, IMP))
+			mask |= ALLINT_ALLINT;
+		/* FEAT_SPE_EXC and FEAT_TRBE_EXC also gate PSTATE.PM one day... */
+		if (kvm_has_feat(vcpu->kvm, ID_AA64DFR1_EL1, EBEP, IMP))
+			mask |= BIT_ULL(32);	/* SPSR_ELx.PM */
+
+		spsr &= mask;
+
+		mask = PSR_MODE_MASK | PSR_MODE32_BIT;
+		if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, GCS, IMP))
+			mask |= BIT_ULL(34);	/* PSTATE.EXLOCK */
+
+		spsr |= *vcpu_cpsr(vcpu) & mask;
 		spsr |= PSR_IL_BIT;
 	}
 
@@ -2776,7 +2813,7 @@ void kvm_emulate_nested_eret(struct kvm_vcpu *vcpu)
 		 * ERET handling, and the guest will have a little surprise.
 		 */
 		if (kvm_has_pauth(vcpu->kvm, FPACCOMBINE) && !(spsr & PSR_IL_BIT)) {
-			esr &= ESR_ELx_ERET_ISS_ERETA;
+			esr &= (ESR_ELx_ERET_ISS_ERETA | ESR_ELx_IL);
 			esr |= FIELD_PREP(ESR_ELx_EC_MASK, ESR_ELx_EC_FPAC);
 			kvm_inject_nested_sync(vcpu, esr);
 			return;
@@ -2863,6 +2900,8 @@ static int kvm_inject_nested(struct kvm_vcpu *vcpu, u64 esr_el2,
 
 	preempt_disable();
 
+	vcpu_set_flag(vcpu, IN_NESTED_EXCEPTION);
+
 	/*
 	 * We may have an exception or PC update in the EL0/EL1 context.
 	 * Commit it before entering EL2.
@@ -2882,9 +2921,11 @@ static int kvm_inject_nested(struct kvm_vcpu *vcpu, u64 esr_el2,
 	 * Make sure the exception actually took place before we load
 	 * the new context.
 	 */
-	__kvm_adjust_pc(vcpu);
+	commit_pending_events(vcpu);
 
 	kvm_arch_vcpu_load(vcpu, smp_processor_id());
+	vcpu_clear_flag(vcpu, IN_NESTED_EXCEPTION);
+
 	preempt_enable();
 
 	if (kvm_vcpu_has_pmu(vcpu))
@@ -2911,7 +2952,7 @@ int kvm_inject_nested_irq(struct kvm_vcpu *vcpu)
 	 */
 
 	if (vcpu_is_el2(vcpu) && !vcpu_el2_tge_is_set(vcpu) &&
-	    !(__vcpu_sys_reg(vcpu, HCR_EL2) & HCR_IMO))
+	    !(__vcpu_sys_reg(vcpu, HCR_EL2) & HCR_EL2_IMO))
 		return 1;
 
 	/* esr_el2 value doesn't matter for exits due to irqs. */
@@ -2939,6 +2980,6 @@ int kvm_inject_nested_serror(struct kvm_vcpu *vcpu, u64 esr)
 	 * vSError injection. Manually populate EC for an emulated SError
 	 * exception.
 	 */
-	esr |= FIELD_PREP(ESR_ELx_EC_MASK, ESR_ELx_EC_SERROR);
+	esr |= FIELD_PREP(ESR_ELx_EC_MASK, ESR_ELx_EC_SERROR) | ESR_ELx_IL;
 	return kvm_inject_nested(vcpu, esr, except_type_serror);
 }

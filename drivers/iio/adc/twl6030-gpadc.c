@@ -16,7 +16,6 @@
  */
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -894,10 +893,8 @@ static int twl6030_gpadc_probe(struct platform_device *pdev)
 
 	gpadc = iio_priv(indio_dev);
 
-	gpadc->twl6030_cal_tbl = devm_kcalloc(dev,
-					pdata->nchannels,
-					sizeof(*gpadc->twl6030_cal_tbl),
-					GFP_KERNEL);
+	gpadc->twl6030_cal_tbl = devm_kzalloc_objs(dev, *gpadc->twl6030_cal_tbl,
+						   pdata->nchannels);
 	if (!gpadc->twl6030_cal_tbl)
 		return -ENOMEM;
 

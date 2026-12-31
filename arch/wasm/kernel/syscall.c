@@ -6,6 +6,13 @@
 #include <asm/spawn.h>
 #include <asm/wasm_imports.h>
 
+/* The generic no-argument stub has the wrong wasm indirect-call type. */
+SYSCALL_DEFINE0(wasm_ni_syscall)
+{
+	return -ENOSYS;
+}
+
+#define sys_ni_syscall sys_wasm_ni_syscall
 #define sys_sigaltstack sys_wasm_sigaltstack
 #undef __SYSCALL
 #define __SYSCALL(nr, sym) asmlinkage long sym(const struct pt_regs *regs);
@@ -19,8 +26,10 @@ typedef asmlinkage long (*syscall_handler_t)(const struct pt_regs *regs);
 syscall_handler_t syscall_table[__NR_syscalls] = {
 	[0 ... __NR_syscalls - 1] = (syscall_handler_t)sys_ni_syscall,
 #include <asm/unistd.h>
-#undef sys_sigaltstack
 };
+
+#undef sys_sigaltstack
+#undef sys_ni_syscall
 
 static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 				     unsigned long arg1, unsigned long arg2,
@@ -28,6 +37,7 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 				     unsigned long arg5)
 {
 	struct pt_regs *regs = current_pt_regs();
+	bool dispatch;
 
 	/*
 	 * A start function, run by an exec in place before the exec commits,
@@ -54,9 +64,10 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 		local_irq_disable();
 		rcu_note_context_switch(false);
 		regs->user_mode = 0;
-		nr = syscall_enter_from_user_mode(regs, nr);
 		regs->syscall_nr = nr;
+		regs->syscall_return = -ENOSYS;
 		regs->restart_syscall_nr = -1;
+		dispatch = syscall_enter_from_user_mode_randomize_stack(regs, &nr);
 
 		/*
 		 * Deliver timers armed against a busy task that only enters the
@@ -70,9 +81,7 @@ static noinline long wasm_do_syscall(long nr, unsigned long arg0,
 			     nr == __NR_getrusage))
 			wasm_account_user_memory();
 
-		if (nr < 0 || nr >= ARRAY_SIZE(syscall_table))
-			regs->syscall_return = -ENOSYS;
-		else
+		if (dispatch && nr >= 0 && nr < ARRAY_SIZE(syscall_table))
 			regs->syscall_return = syscall_table[nr](regs);
 
 		/*

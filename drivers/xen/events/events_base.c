@@ -40,6 +40,7 @@
 #include <linux/ktime.h>
 
 #ifdef CONFIG_X86
+#include <asm/cpuid/api.h>
 #include <asm/desc.h>
 #include <asm/ptrace.h>
 #include <asm/idtentry.h>
@@ -319,6 +320,13 @@ static void delayed_free_irq(struct work_struct *work)
 	/* Remove the info pointer only now, with no potential users left. */
 	set_info_for_irq(irq, NULL);
 
+	if (info->type == IRQT_EVTCHN) {
+		struct xenbus_device *dev = info->u.interdomain;
+
+		if (dev)
+			put_device(&dev->dev);
+	}
+
 	kfree(info);
 
 	xen_irq_free_desc(irq);
@@ -357,8 +365,10 @@ static int xen_irq_info_evtchn_setup(struct irq_info *info,
 
 	ret = xen_irq_info_common_setup(info, IRQT_EVTCHN, evtchn, 0);
 	info->u.interdomain = dev;
-	if (dev)
+	if (dev) {
 		atomic_inc(&dev->event_channels);
+		get_device(&dev->dev);
+	}
 
 	return ret;
 }
@@ -2179,7 +2189,6 @@ static struct irq_chip xen_percpu_chip __read_mostly = {
 };
 
 #ifdef CONFIG_X86
-#ifdef CONFIG_XEN_PVHVM
 /* Vector callbacks are better than PCI interrupts to receive event
  * channel notifications because we can receive vector callbacks on any
  * vcpu and we don't need PCI support or APIC interactions. */
@@ -2241,12 +2250,6 @@ static __init void xen_alloc_callback_vector(void)
 	pr_info("Xen HVM callback vector for event delivery is enabled\n");
 	sysvec_install(HYPERVISOR_CALLBACK_VECTOR, sysvec_xen_hvm_callback);
 }
-#else
-void xen_setup_callback_vector(void) {}
-static inline void xen_init_setup_upcall_vector(void) {}
-int xen_set_upcall_vector(unsigned int cpu) {}
-static inline void xen_alloc_callback_vector(void) {}
-#endif /* CONFIG_XEN_PVHVM */
 #endif /* CONFIG_X86 */
 
 bool xen_fifo_events = true;

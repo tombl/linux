@@ -8,8 +8,6 @@
 		return name(regs);                               \
 	}
 
-#define cond_syscall(x) SYSCALL_ALIAS(x, sys_ni_syscall)
-
 #define _THIS_IP_ 0UL
 
 #endif

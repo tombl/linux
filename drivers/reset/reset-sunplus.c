@@ -8,7 +8,6 @@
 
 #include <linux/io.h>
 #include <linux/init.h>
-#include <linux/mod_devicetable.h>
 #include <linux/platform_device.h>
 #include <linux/reset-controller.h>
 #include <linux/reboot.h>
@@ -170,7 +169,7 @@ static int sp_reset_probe(struct platform_device *pdev)
 	struct resource *res;
 	int ret;
 
-	reset = devm_kzalloc(dev, sizeof(*reset), GFP_KERNEL);
+	reset = devm_kzalloc_obj(dev, *reset);
 	if (!reset)
 		return -ENOMEM;
 

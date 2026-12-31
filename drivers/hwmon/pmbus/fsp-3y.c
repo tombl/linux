@@ -228,7 +228,7 @@ static int fsp3y_probe(struct i2c_client *client)
 	const struct i2c_device_id *id;
 	int rv;
 
-	data = devm_kzalloc(&client->dev, sizeof(struct fsp3y_data), GFP_KERNEL);
+	data = devm_kzalloc_obj(&client->dev, struct fsp3y_data);
 	if (!data)
 		return -ENOMEM;
 
@@ -271,8 +271,8 @@ static int fsp3y_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id fsp3y_id[] = {
-	{"ym2151e", ym2151e},
-	{"yh5151e", yh5151e},
+	{ .name = "ym2151e", .driver_data = ym2151e },
+	{ .name = "yh5151e", .driver_data = yh5151e },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, fsp3y_id);

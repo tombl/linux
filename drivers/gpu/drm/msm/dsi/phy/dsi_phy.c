@@ -571,6 +571,8 @@ static const struct of_device_id dsi_phy_dt_match[] = {
 	  .data = &dsi_phy_5nm_8350_cfgs },
 	{ .compatible = "qcom,sm8450-dsi-phy-5nm",
 	  .data = &dsi_phy_5nm_8450_cfgs },
+	{ .compatible = "qcom,milos-dsi-phy-4nm",
+	  .data = &dsi_phy_4nm_milos_cfgs },
 	{ .compatible = "qcom,sm8550-dsi-phy-4nm",
 	  .data = &dsi_phy_4nm_8550_cfgs },
 	{ .compatible = "qcom,sm8650-dsi-phy-4nm",
@@ -615,13 +617,12 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 	u32 phy_type;
 	int ret;
 
-	phy = devm_kzalloc(dev, sizeof(*phy), GFP_KERNEL);
+	phy = devm_kzalloc_obj(dev, *phy);
 	if (!phy)
 		return -ENOMEM;
 
-	phy->provided_clocks = devm_kzalloc(dev,
-			struct_size(phy->provided_clocks, hws, NUM_PROVIDED_CLKS),
-			GFP_KERNEL);
+	phy->provided_clocks = devm_kzalloc_flex(dev, *phy->provided_clocks,
+						 hws, NUM_PROVIDED_CLKS);
 	if (!phy->provided_clocks)
 		return -ENOMEM;
 

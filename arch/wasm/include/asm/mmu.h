@@ -2,7 +2,7 @@
 #ifndef _WASM_MMU_H
 #define _WASM_MMU_H
 
-#ifndef __ASSEMBLY__
+#ifndef __ASSEMBLER__
 
 #include <linux/atomic.h>
 #include <linux/mutex.h>
@@ -60,6 +60,6 @@ typedef struct {
 	struct wasm_arg_strings *strings;
 } mm_context_t;
 
-#endif /* !__ASSEMBLY__ */
+#endif /* !__ASSEMBLER__ */
 
 #endif /* _WASM_MMU_H */

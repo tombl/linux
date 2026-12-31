@@ -9,7 +9,6 @@
 #include <linux/device.h>
 #include <linux/firmware.h>
 #include <linux/mfd/intel-m10-bmc.h>
-#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -691,7 +690,7 @@ static int m10bmc_sec_probe(struct platform_device *pdev)
 	unsigned int len;
 	int  ret;
 
-	sec = devm_kzalloc(&pdev->dev, sizeof(*sec), GFP_KERNEL);
+	sec = devm_kzalloc_obj(&pdev->dev, *sec);
 	if (!sec)
 		return -ENOMEM;
 

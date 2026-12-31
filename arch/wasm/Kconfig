@@ -9,6 +9,7 @@ config WASM
 	select ARCH_SUPPORTS_SCHED_MC if SMP
 	select BUG
 	select HAVE_EXIT_THREAD
+	select HAVE_SYSCALL_TRACEPOINTS
 	select FLATMEM
 	select GENERIC_CPU_DEVICES
 	select GENERIC_CSUM

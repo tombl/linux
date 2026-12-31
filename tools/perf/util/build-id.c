@@ -10,6 +10,7 @@
 #include "util.h" // lsdir(), mkdir_p(), rm_rf()
 #include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -55,7 +56,6 @@ static int mark_dso_hit_callback(struct callchain_cursor_node *node, void *data 
 int build_id__mark_dso_hit(const struct perf_tool *tool __maybe_unused,
 			   union perf_event *event,
 			   struct perf_sample *sample,
-			   struct evsel *evsel,
 			   struct machine *machine)
 {
 	struct addr_location al;
@@ -63,8 +63,8 @@ int build_id__mark_dso_hit(const struct perf_tool *tool __maybe_unused,
 							sample->tid);
 
 	if (thread == NULL) {
-		pr_err("problem processing %d event, skipping it.\n",
-			event->header.type);
+		pr_err("problem processing %s event at offset %#" PRIx64 ", skipping it.\n",
+		       perf_event__name(event->header.type), sample->file_offset);
 		return -1;
 	}
 
@@ -74,7 +74,7 @@ int build_id__mark_dso_hit(const struct perf_tool *tool __maybe_unused,
 
 	addr_location__exit(&al);
 
-	sample__for_each_callchain_node(thread, evsel, sample, PERF_MAX_STACK_DEPTH,
+	sample__for_each_callchain_node(thread, sample, PERF_MAX_STACK_DEPTH,
 					/*symbols=*/false, mark_dso_hit_callback, /*data=*/NULL);
 
 
@@ -586,9 +586,9 @@ static char *build_id_cache__find_debug(const char *sbuild_id,
 	const char *dirname = "/usr/lib/debug/.build-id/";
 	char *realname = NULL;
 	char dirbuf[PATH_MAX];
+	char pathbuf[PATH_MAX];
 	char *debugfile;
 	struct nscookie nsc;
-	size_t len = 0;
 
 	debugfile = calloc(1, PATH_MAX);
 	if (!debugfile)
@@ -599,9 +599,13 @@ static char *build_id_cache__find_debug(const char *sbuild_id,
 		dirname = dirbuf;
 	}
 
-	len = __symbol__join_symfs(debugfile, PATH_MAX, dirname);
-	snprintf(debugfile + len, PATH_MAX - len, "%.2s/%s.debug", sbuild_id,
-		 sbuild_id + 2);
+	/* See the build id note in dso__read_binary_type_filename(). */
+	if (symbol_conf.symfs_layout_flat)
+		scnprintf(pathbuf, PATH_MAX, "/%s.debug", sbuild_id);
+	else
+		scnprintf(pathbuf, PATH_MAX, "%s%.2s/%s.debug", dirname,
+			  sbuild_id, sbuild_id + 2);
+	__symbol__join_symfs(debugfile, PATH_MAX, pathbuf);
 
 	nsinfo__mountns_enter(nsi, &nsc);
 	realname = realpath(debugfile, NULL);

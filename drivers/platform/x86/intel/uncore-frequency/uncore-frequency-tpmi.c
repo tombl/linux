@@ -385,7 +385,19 @@ static u8 io_die_index_next;
 /* Lock to protect io_die_start, io_die_index_next */
 static DEFINE_MUTEX(domain_lock);
 
-static void set_domain_id(int id,  int num_resources,
+static inline void set_instance_id(int id, struct tpmi_uncore_cluster_info *cluster_info)
+{
+	/*
+	 * On non-partitioned systems domain_id can be used for mapping both
+	 * CPUs to compute die IDs and physical die indexes to MMIO mapped
+	 * memory. However on partitioned systems domain_id loses the second
+	 * association. Therefore instance_id should be used for that instead,
+	 * while domain_id should still be used to match CPUs to compute dies.
+	 */
+	cluster_info->uncore_data.instance_id = id;
+}
+
+static void set_domain_id(int id, int num_resources,
 			  struct oobmsm_plat_info *plat_info,
 			  struct tpmi_uncore_cluster_info *cluster_info)
 {
@@ -569,16 +581,16 @@ static int uncore_probe(struct auxiliary_device *auxdev, const struct auxiliary_
 		return ret;
 
 	/* Allocate uncore instance per package */
-	tpmi_uncore = devm_kzalloc(&auxdev->dev, sizeof(*tpmi_uncore), GFP_KERNEL);
+	tpmi_uncore = devm_kzalloc_obj(&auxdev->dev, *tpmi_uncore);
 	if (!tpmi_uncore) {
 		ret = -ENOMEM;
 		goto err_rem_common;
 	}
 
 	/* Allocate memory for all power domains in a package */
-	tpmi_uncore->pd_info = devm_kcalloc(&auxdev->dev, num_resources,
-					    sizeof(*tpmi_uncore->pd_info),
-					    GFP_KERNEL);
+	tpmi_uncore->pd_info = devm_kzalloc_objs(&auxdev->dev,
+						 *tpmi_uncore->pd_info,
+						 num_resources);
 	if (!tpmi_uncore->pd_info) {
 		ret = -ENOMEM;
 		goto err_rem_common;
@@ -654,9 +666,9 @@ static int uncore_probe(struct auxiliary_device *auxdev, const struct auxiliary_
 		/* Find out number of clusters in this resource */
 		pd_info->cluster_count = hweight8(cluster_mask);
 
-		pd_info->cluster_infos = devm_kcalloc(&auxdev->dev, pd_info->cluster_count,
-						      sizeof(struct tpmi_uncore_cluster_info),
-						      GFP_KERNEL);
+		pd_info->cluster_infos = devm_kzalloc_objs(&auxdev->dev,
+							   struct tpmi_uncore_cluster_info,
+							   pd_info->cluster_count);
 		if (!pd_info->cluster_infos) {
 			ret = -ENOMEM;
 			goto remove_clusters;
@@ -690,6 +702,7 @@ static int uncore_probe(struct auxiliary_device *auxdev, const struct auxiliary_
 			set_cdie_id(i, cluster_info, plat_info);
 
 			set_domain_id(i, num_resources, plat_info, cluster_info);
+			set_instance_id(i, cluster_info);
 
 			cluster_info->uncore_root = tpmi_uncore;
 

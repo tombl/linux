@@ -148,8 +148,7 @@ static int qt1070_probe(struct i2c_client *client)
 	if (!qt1070_identify(client))
 		return -ENODEV;
 
-	data = devm_kzalloc(&client->dev, sizeof(struct qt1070_data),
-			    GFP_KERNEL);
+	data = devm_kzalloc_obj(&client->dev, struct qt1070_data);
 	if (!data)
 		return -ENOMEM;
 
@@ -233,7 +232,7 @@ static int qt1070_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(qt1070_pm_ops, qt1070_suspend, qt1070_resume);
 
 static const struct i2c_device_id qt1070_id[] = {
-	{ "qt1070" },
+	{ .name = "qt1070" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, qt1070_id);

@@ -458,7 +458,7 @@ static int ipmi_ipmb_probe(struct i2c_client *client)
 	struct i2c_client *slave = NULL;
 	int rv;
 
-	iidev = devm_kzalloc(&client->dev, sizeof(*iidev), GFP_KERNEL);
+	iidev = devm_kzalloc_obj(&client->dev, *iidev);
 	if (!iidev)
 		return -ENOMEM;
 
@@ -566,8 +566,8 @@ MODULE_DEVICE_TABLE(of, of_ipmi_ipmb_match);
 #endif
 
 static const struct i2c_device_id ipmi_ipmb_id[] = {
-	{ DEVICE_NAME },
-	{}
+	{ .name = DEVICE_NAME },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ipmi_ipmb_id);
 
