@@ -35,10 +35,9 @@ while (<>) {
     last if /func \$__wasm_init_memory/;
 }
 
-print "{\n";
-
+my @sections;
 my @stack;
-my $first = 1;
+my ($rodata_start, $rodata_end, $rodata_next);
 while (<>) {
     last if /^\s*data\.drop\b/;
 
@@ -56,19 +55,25 @@ while (<>) {
         @stack = ();
 
         my $name = $1;
-        if (!$keep{$name}) {
-            next;
-        }
-
         die "multi-memory is not supported" if $idx != 0;
 
-        if ($first) {
-            $first = 0;
-        } else {
-            print ",\n";
+        # wasm-ld places the segments of all .rodata sections before any other.
+        # Report them as one, which must not contain anything that can change.
+        if ($name =~ /^\.rodata(\.|$)/) {
+            die "$rodata_next is between .rodata sections\n" if $rodata_next;
+            $rodata_start //= $addr;
+            $rodata_end = $addr + $size;
+            next;
         }
-        printf '  "%s": [%d, %d]', $name, $addr, $size;
+        $rodata_next //= $name if defined $rodata_start;
+
+        if ($keep{$name}) {
+            push @sections, sprintf('  "%s": [%d, %d]', $name, $addr, $size);
+        }
     }
 }
 
-print "\n}\n";
+die "no .rodata\n" unless defined $rodata_start;
+push @sections, sprintf('  ".rodata": [%d, %d]', $rodata_start, $rodata_end - $rodata_start);
+
+print "{\n", join(",\n", @sections), "\n}\n";

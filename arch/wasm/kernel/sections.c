@@ -38,6 +38,7 @@ void *__start_builtin_fw, *__end_builtin_fw;
 void *__per_cpu_load, *__per_cpu_start, *__per_cpu_end;
 const struct obs_kernel_param *__setup_start, *__setup_end;
 void *__start_once, *__end_once;
+void *__start_rodata, *__end_rodata;
 
 struct section {
 	void *start, *end;
@@ -87,7 +88,7 @@ void __init init_sections(unsigned long node)
 #define SECTION_STRUCT(name, section) \
 	SECTION(name, section.start, section.size, section.end)
 
-	/* Keep in sync with %keep in arch/wasm/scripts/sections.pl. */
+	/* Keep in sync with arch/wasm/scripts/sections.pl. */
 
 #define INITCALL_LEVEL(n) \
 	SECTION(".initcall" #n ".init", __initcall##n##_start, _, \
@@ -113,6 +114,7 @@ void __init init_sections(unsigned long node)
 	SECTION(".con_initcall.init",	__con_initcall_start,	_,	__con_initcall_end);
 	SECTION(".init.setup",		__setup_start,		_,	__setup_end);
 	SECTION(".data.once",		__start_once,		_,	__end_once);
+	SECTION(".rodata",		__start_rodata,		_,	__end_rodata);
 
 	SECTION_STRUCT(".data..percpu..first",		percpu_first);
 	SECTION_STRUCT(".data..percpu..page_aligned",	percpu_page_aligned);
