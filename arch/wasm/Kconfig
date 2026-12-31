@@ -27,6 +27,7 @@ config WASM
 	select SMP
 	select SPARSE_IRQ
 	select THREAD_INFO_IN_TASK
+	select UNINLINE_SPIN_UNLOCK
 
 config CMDLINE
 	string "Kernel command string to append"
