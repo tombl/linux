@@ -31,14 +31,21 @@ my %keep = map { $_ => 1 } qw(
     .data..percpu..shared_aligned
 );
 
+# The host allocates the memory before it instantiates the kernel, and engines
+# do not say how large an import has to be.
+my $memory;
 while (<>) {
+    $memory //= "$1, $2"
+        if /\(import "env" "memory" \(memory \(;0;\) (\d+) (\d+) shared\)\)/;
     last if /func \$__wasm_init_memory/;
 }
+die "no shared memory import\n" if !defined $memory;
 
 print "{\n";
+print qq{  "memory_pages": [$memory]};
 
 my @stack;
-my $first = 1;
+my $first = 0;
 while (<>) {
     last if /^\s*data\.drop\b/;
 

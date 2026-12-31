@@ -2,6 +2,7 @@ extra-y := vmlinux.lds
 
 obj-y += \
 	binfmt_wasm.o \
+	chunk.o \
 	cpuinfo.o \
 	early_printk.o \
 	fork.o \
