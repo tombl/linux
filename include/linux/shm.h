@@ -9,7 +9,7 @@
 struct file;
 struct task_struct;
 
-#ifdef CONFIG_SYSVIPC
+#ifdef CONFIG_SYSVIPC_SHM
 struct sysv_shm {
 	struct list_head shm_clist;
 };
