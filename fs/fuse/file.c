@@ -1649,6 +1649,61 @@ out:
 	return ret < 0 ? ret : 0;
 }
 
+/* Whether direct I/O has to copy, because user memory can't be pinned */
+static bool fuse_dio_bounce(const struct iov_iter *iter)
+{
+	return IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE) &&
+	       user_backed_iter(iter);
+}
+
+/* Do direct I/O for a userspace buffer through a kernel buffer */
+static ssize_t fuse_direct_io_bounce(struct fuse_io_priv *io,
+				     struct iov_iter *iter, loff_t *ppos,
+				     int flags)
+{
+	struct fuse_file *ff = io->iocb->ki_filp->private_data;
+	size_t size = min3(iov_iter_count(iter),
+			   (size_t)ff->fm->fc->max_pages << PAGE_SHIFT,
+			   (size_t)SZ_1M);
+	bool write = flags & FUSE_DIO_WRITE;
+	ssize_t res = 0, total = 0;
+	struct kvec kvec;
+
+	kvec.iov_base = kvmalloc(size, GFP_KERNEL);
+	if (!kvec.iov_base)
+		return -ENOMEM;
+
+	while (iov_iter_count(iter)) {
+		struct iov_iter kiter;
+		size_t copied;
+
+		kvec.iov_len = min(iov_iter_count(iter), size);
+		if (write && !copy_from_iter_full(kvec.iov_base, kvec.iov_len, iter)) {
+			res = -EFAULT;
+			break;
+		}
+
+		iov_iter_kvec(&kiter, write ? ITER_SOURCE : ITER_DEST, &kvec, 1,
+			      kvec.iov_len);
+		res = fuse_direct_io(io, &kiter, ppos, flags);
+		if (write)
+			iov_iter_revert(iter, iov_iter_count(&kiter));
+		if (res <= 0)
+			break;
+
+		copied = write ? res : copy_to_iter(kvec.iov_base, res, iter);
+		*ppos -= res - copied;
+		total += copied;
+		if (copied != res)
+			res = -EFAULT;
+		if (copied != kvec.iov_len)
+			break;
+	}
+
+	kvfree(kvec.iov_base);
+	return total ?: res;
+}
+
 ssize_t fuse_direct_io(struct fuse_io_priv *io, struct iov_iter *iter,
 		       loff_t *ppos, int flags)
 {
@@ -1669,6 +1724,9 @@ ssize_t fuse_direct_io(struct fuse_io_priv *io, struct iov_iter *iter,
 	struct fuse_io_args *ia;
 	unsigned int max_pages;
 	bool fopen_direct_io = ff->open_flags & FOPEN_DIRECT_IO;
+
+	if (fuse_dio_bounce(iter))
+		return fuse_direct_io_bounce(io, iter, ppos, flags);
 
 	max_pages = iov_iter_npages(iter, fc->max_pages);
 	ia = fuse_io_alloc(io, max_pages);
@@ -2861,9 +2919,10 @@ fuse_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 	io->err = 0;
 	/*
 	 * By default, we want to optimize all I/Os with async request
-	 * submission to the client filesystem if supported.
+	 * submission to the client filesystem if supported.  A read through a
+	 * kernel buffer has to be copied by the caller, so it can't be async.
 	 */
-	io->async = ff->fm->fc->async_dio;
+	io->async = ff->fm->fc->async_dio && !fuse_dio_bounce(iter);
 	io->iocb = iocb;
 	io->blocking = is_sync_kiocb(iocb);
 
