@@ -1595,7 +1595,10 @@ set_sndbuf:
 		break;
 
 	case SO_ZEROCOPY:
-		if (sk->sk_family == PF_INET || sk->sk_family == PF_INET6) {
+		if (IS_ENABLED(CONFIG_ARCH_NOMMU_PER_MM_ADDRESS_SPACE)) {
+			/* User memory can't be pinned. */
+			ret = -EOPNOTSUPP;
+		} else if (sk->sk_family == PF_INET || sk->sk_family == PF_INET6) {
 			if (!(sk_is_tcp(sk) ||
 			      (sk->sk_type == SOCK_DGRAM &&
 			       sk->sk_protocol == IPPROTO_UDP)))
