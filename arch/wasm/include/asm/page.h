@@ -57,6 +57,9 @@ struct page;
 void arch_alloc_page(struct page *page, int order);
 #define HAVE_ARCH_ALLOC_PAGE
 
+/* A program's memory, see get_gate_vma(). */
+#define __HAVE_ARCH_GATE_AREA 1
+
 #include <asm-generic/memory_model.h>
 #include <asm-generic/getorder.h>
 

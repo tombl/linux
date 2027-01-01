@@ -9,6 +9,13 @@
 
 int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
+	struct vm_area_struct *vma = vm_area_alloc(NULL);
+
+	if (!vma)
+		return -ENOMEM;
+	vm_flags_init(vma, VM_READ | VM_WRITE | VM_MAYREAD | VM_MAYWRITE);
+	mm->context.gate_vma = vma;
+
 	/*
 	 * dup_mm() copied these from the parent, but a fork gets a distinct
 	 * WebAssembly.Memory and never inherits pending exec or request state.
@@ -27,9 +34,13 @@ int wasm_init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 static void set_user_pages(struct mm_struct *mm, long pages)
 {
 	long old = atomic_long_xchg(&mm->context.user_pages, pages);
+	u64 size = (u64)pages << PAGE_SHIFT;
 
 	if (pages != old)
 		percpu_counter_add(&mm->rss_stat[MM_ANONPAGES], pages - old);
+	/* The end of a 4 GiB memory doesn't fit. */
+	WRITE_ONCE(mm->context.gate_vma->vm_end,
+		   min_t(u64, size, TASK_SIZE & PAGE_MASK));
 }
 
 /*
@@ -57,10 +68,40 @@ void wasm_account_user_memory(void)
 		set_user_pages(mm, pages);
 }
 
+/*
+ * No VMA covers a program's memory, because it is outside the kernel's. It is
+ * one range from address 0, with the data, the stack and the heap. The code
+ * isn't in it, and has no address.
+ */
+struct vm_area_struct *get_gate_vma(struct mm_struct *mm)
+{
+	if (!mm)
+		return NULL;
+	/* include what the program allocated since its last tick */
+	if (mm == current->mm)
+		wasm_account_user_memory();
+	return READ_ONCE(mm->context.gate_vma->vm_end) ?
+		mm->context.gate_vma : NULL;
+}
+
+int in_gate_area(struct mm_struct *mm, unsigned long addr)
+{
+	struct vm_area_struct *vma = get_gate_vma(mm);
+
+	return vma && addr < vma->vm_end;
+}
+
+/* Kernel addresses are in another address space. */
+int in_gate_area_no_mm(unsigned long addr)
+{
+	return 0;
+}
+
 void wasm_destroy_context(struct mm_struct *mm)
 {
 	/* before check_mm() looks for counts that were never undone */
 	set_user_pages(mm, 0);
+	vm_area_free(mm->context.gate_vma);
 	kfree(mm->context.exec_args);
 	if (mm->context.strings && refcount_dec_and_test(&mm->context.strings->refs))
 		kfree_sensitive(mm->context.strings);

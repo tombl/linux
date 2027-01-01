@@ -380,6 +380,10 @@ extern unsigned self_inum, thread_self_inum;
  */
 struct mem_size_stats;
 
+/* Positions in /proc/PID/maps after the last VMA. */
+#define SENTINEL_VMA_END	-1
+#define SENTINEL_VMA_GATE	-2
+
 struct proc_maps_locking_ctx {
 	struct mm_struct *mm;
 #ifdef CONFIG_PER_VMA_LOCK
