@@ -119,7 +119,9 @@ int drm_gem_shmem_vmap_locked(struct drm_gem_shmem_object *shmem,
 			      struct iosys_map *map);
 void drm_gem_shmem_vunmap_locked(struct drm_gem_shmem_object *shmem,
 				 struct iosys_map *map);
+#ifdef CONFIG_MMU
 int drm_gem_shmem_mmap(struct drm_gem_shmem_object *shmem, struct vm_area_struct *vma);
+#endif
 
 int drm_gem_shmem_pin_locked(struct drm_gem_shmem_object *shmem);
 void drm_gem_shmem_unpin_locked(struct drm_gem_shmem_object *shmem);
@@ -141,7 +143,9 @@ struct sg_table *drm_gem_shmem_get_pages_sgt(struct drm_gem_shmem_object *shmem)
 void drm_gem_shmem_print_info(const struct drm_gem_shmem_object *shmem,
 			      struct drm_printer *p, unsigned int indent);
 
+#ifdef CONFIG_MMU
 extern const struct vm_operations_struct drm_gem_shmem_vm_ops;
+#endif
 
 /*
  * GEM object functions
@@ -258,6 +262,7 @@ static inline void drm_gem_shmem_object_vunmap(struct drm_gem_object *obj,
 	drm_gem_shmem_vunmap_locked(shmem, map);
 }
 
+#ifdef CONFIG_MMU
 /**
  * drm_gem_shmem_object_mmap - GEM object function for drm_gem_shmem_mmap()
  * @obj: GEM object
@@ -275,6 +280,7 @@ static inline int drm_gem_shmem_object_mmap(struct drm_gem_object *obj, struct v
 
 	return drm_gem_shmem_mmap(shmem, vma);
 }
+#endif
 
 /*
  * Driver ops

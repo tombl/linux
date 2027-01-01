@@ -134,8 +134,10 @@ static const struct drm_gem_object_funcs virtio_gpu_shmem_funcs = {
 	.get_sg_table = drm_gem_shmem_object_get_sg_table,
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
+#ifdef CONFIG_MMU
 	.mmap = drm_gem_shmem_object_mmap,
 	.vm_ops = &drm_gem_shmem_vm_ops,
+#endif
 };
 
 bool virtio_gpu_is_shmem(struct virtio_gpu_object *bo)
