@@ -10,6 +10,7 @@ extern void __heap_base, __heap_end;
 
 extern void *__per_cpu_load, *__per_cpu_start, *__per_cpu_end;
 extern void *__start_once, *__end_once;
+extern void *__start_rodata, *__end_rodata;
 extern char _etext[], _einittext[], _end[];
 
 static inline bool init_section_contains(void *virt, size_t size)
@@ -27,7 +28,8 @@ static inline bool is_kernel_core_data(unsigned long addr)
 }
 static inline bool is_kernel_rodata(unsigned long addr)
 {
-	return false;
+	return addr >= (unsigned long)__start_rodata &&
+		addr < (unsigned long)__end_rodata;
 }
 static inline bool is_kernel_inittext(unsigned long addr)
 {
